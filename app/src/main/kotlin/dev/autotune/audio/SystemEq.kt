@@ -24,7 +24,8 @@ import dev.autotune.dsp.Rta
  * Uses Android's DynamicsProcessing audio effect on the global output mix. Whether the mix honours it depends on the
  * phone and Android version. It cannot control Samsung's Adapt Sound / Dolby / SoundAlive: those are separate and should
  * be off. It is NOT also put on the sessions players announce: on a phone whose output mix honours it (the only kind the
- * measurements work on) music from those players got the EQ twice, while the sweep got it once.
+ * measurements work on) music from those players got the EQ twice, while the sweep got it once. Android Auto is the
+ * exception: its music never reaches the output mix, so there the EQ sits on the players' sessions INSTEAD ([setSessions]).
  *
  * Every change is faded in over about 150 ms ([EqRamp]): switching on, off, to another EQ, or rebuilding. A jump of a
  * few dB on playing music is heard as a click.
@@ -56,7 +57,23 @@ object SystemEq {
     /** One effect and the band gains (dB) it holds right now; a fade moves [gains] to [goal]. */
     private class Fx(val dp: DynamicsProcessing, val edges: FloatArray, val gains: FloatArray, var goal: FloatArray)
 
-    private var global: Fx? = null
+    /** The effects in use by audio session; 0 is the output mix. */
+    private val inUse = LinkedHashMap<Int, Fx>()
+    private var projecting = false
+    private var sessions: Set<Int> = emptySet()
+
+    /** Android Auto connected or not, and the players' sessions: the EQ that is on moves to where the music is. */
+    @Synchronized
+    fun setSessions(projecting: Boolean, sessions: Set<Int>) {
+        val before = dev.autotune.eqTargets(this.projecting, this.sessions)
+        this.projecting = projecting
+        this.sessions = sessions
+        if (dev.autotune.eqTargets(projecting, sessions) != before) chain?.let { apply(it) }
+    }
+
+    /** The sessions the EQ is on now, for the diagnostics. */
+    @Synchronized
+    fun sessionsInEffect(): Set<Int> = inUse.keys.toSet()
     /** Effects fading to flat before they are released (the EQ switched off, or replaced by a rebuild). */
     private val leaving = ArrayList<Fx>()
     private val fader = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "autotune-eq-fade").apply { isDaemon = true } }
@@ -109,7 +126,7 @@ object SystemEq {
 
     /** The frame duration (ms) the running effect reports, or null when off: shows whether the phone took [DpBins.FRAME_MS]. */
     @Synchronized
-    fun frameMsInEffect(): Float? = global?.let { runCatching { it.dp.config.preferredFrameDuration }.getOrNull() }
+    fun frameMsInEffect(): Float? = inUse.values.firstOrNull()?.let { runCatching { it.dp.config.preferredFrameDuration }.getOrNull() }
 
     /** Band gains that put [responseDb] on the effect's bins (with long blocks, about 12 Hz apart). */
     private fun bandGains(responseDb: (Double) -> Double): DoubleArray =
@@ -159,10 +176,16 @@ object SystemEq {
     fun apply(c: EqChain): String? {
         if (!supported) return "The system equaliser needs Android 9 or newer."
         return try {
-            global?.takeIf { it.edges.size != centers.size }?.let { retire(it); global = null }
-            val g = global ?: create(0).also { global = it }
-            if (parked) { runCatching { g.dp.setLimiterAllChannelsTo(limiter(true)) }; parked = false }
-            g.goal = goals(c)
+            val want = dev.autotune.eqTargets(projecting, sessions)
+            inUse.filter { (id, fx) -> id !in want || fx.edges.size != centers.size }.forEach { (id, fx) -> retire(fx); inUse.remove(id) }
+            for (id in want - inUse.keys) {
+                // one player that refuses an effect must not take it from the others
+                if (id == 0) inUse[0] = create(0) else runCatching { inUse[id] = create(id) }
+            }
+            if (inUse.isEmpty()) inUse[0] = create(0)
+            if (parked) { inUse.values.forEach { g -> runCatching { g.dp.setLimiterAllChannelsTo(limiter(true)) } }; parked = false }
+            val goal = goals(c)
+            inUse.values.forEach { it.goal = goal }
             chain = c
             applied = realised(c)
             fade()
@@ -182,19 +205,19 @@ object SystemEq {
     @Synchronized
     fun rebuild() {
         val c = chain ?: return
-        global?.let { retire(it) }
-        global = null
+        inUse.values.forEach { retire(it) }
+        inUse.clear()
         apply(c)
     }
 
     /** True while the effect on the output is on and in this app's control. */
     @Synchronized
-    fun running(): Boolean = global?.let { runCatching { it.dp.enabled && it.dp.hasControl() }.getOrDefault(false) } ?: false
+    fun running(): Boolean = inUse.isNotEmpty() && inUse.values.all { runCatching { it.dp.enabled && it.dp.hasControl() }.getOrDefault(false) }
 
     /** Switches the EQ off: it fades to flat and stays in place, flat, until no music plays (see [parked]). */
     @Synchronized
     fun off() {
-        global?.let { g ->
+        inUse.values.forEach { g ->
             g.goal = FloatArray(g.edges.size)
             runCatching { g.dp.setLimiterAllChannelsTo(limiter(false)) }
             parked = true
@@ -207,11 +230,11 @@ object SystemEq {
     /** Takes a parked effect away (nothing to hear while no music plays). True when one was released. */
     @Synchronized
     fun releaseIfParked(): Boolean {
-        val g = global ?: return false
+        if (inUse.isEmpty()) return false
         if (!parked || chain != null) return false
         fadeId++ // a fade still running must not touch it
-        runCatching { g.dp.release() }
-        global = null
+        inUse.values.forEach { g -> runCatching { g.dp.release() } }
+        inUse.clear()
         parked = false
         leaving.forEach { runCatching { it.dp.release() } }
         leaving.clear()
@@ -221,7 +244,7 @@ object SystemEq {
     /** Moves every effect's bands to their goals in [EqRamp.STEPS] steps; a newer fade takes over from where this one got to. */
     private fun fade() {
         val id = ++fadeId
-        val moves = (listOfNotNull(global) + leaving).map { it to EqRamp.frames(it.gains, it.goal) }
+        val moves = (inUse.values + leaving).map { it to EqRamp.frames(it.gains, it.goal) }
         fader.execute {
             for (k in 0 until EqRamp.STEPS) {
                 synchronized(SystemEq) {
@@ -259,7 +282,7 @@ class SystemEqService : Service() {
         val skipped = SystemEq.measuring
         val wasRunning = SystemEq.running()
         if (!skipped) SystemEq.rebuild()
-        dev.autotune.Diag.log(this, "system_eq_rebuild", mapOf("reason" to rebuildReason, "wasRunning" to wasRunning, "skipped" to skipped, "route" to route.sorted()))
+        dev.autotune.Diag.log(this, "system_eq_rebuild", mapOf("reason" to rebuildReason, "wasRunning" to wasRunning, "skipped" to skipped, "sessions" to SystemEq.sessionsInEffect().size, "route" to route.sorted()))
     }
     private var activePlayers = 0
 
@@ -319,6 +342,7 @@ class SystemEqService : Service() {
     private val playbackCallback = object : android.media.AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>) {
             val started = dev.autotune.playbackStarted(activePlayers, configs.size)
+            if (configs.size != activePlayers && !SystemEq.measuring) CarAudio.refresh(this@SystemEqService, "players")
             activePlayers = configs.size
             if (configs.isEmpty() && SystemEq.parked) { handler.removeCallbacks(releaseQuiet); handler.postDelayed(releaseQuiet, 1500) }
             // (a measurement's own sweep starting leaves everything for the next player)
@@ -346,6 +370,7 @@ class SystemEqService : Service() {
         val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
         SystemEq.musicPlaying = { am.isMusicActive }
         route = mediaRoute() // before registering: Android answers a registration with every device it has
+        CarAudio.start(this)
         am.registerAudioDeviceCallback(deviceCallback, handler)
         am.registerAudioPlaybackCallback(playbackCallback, handler)
         routeWatched = true

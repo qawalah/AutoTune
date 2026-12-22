@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -48,7 +49,7 @@ import dev.autotune.dsp.SystemReport
 @Composable
 fun TestsTab(
     s: UiState, vm: TuneViewModel, openResults: (String) -> Unit, continueTest: (String) -> Unit = {}, openTheatre: (String) -> Unit = {},
-    openCompanion: () -> Unit = {},
+    openCompanion: (String?) -> Unit = {},
 ) {
     val readingCount = s.tests.sumOf { it.runCount }
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -64,20 +65,26 @@ fun TestsTab(
     // it is one row for the remembered TV or PC, connected or not (2.36)
     dev.autotune.theatre.CompanionLink.init(ctx)
     val linkOpen by dev.autotune.theatre.CompanionLink.link.open.collectAsState()
-    val remembered = dev.autotune.theatre.CompanionLink.rememberedName(ctx)
-    if (remembered == null) Panel(pad = 6.dp) { Actions { TextAction("Connect to AutoTune on a TV or PC", openCompanion, icon = Ic.HOME, opens = true) } }
+    val known by dev.autotune.theatre.CompanionLink.known.collectAsState()
+    val on by dev.autotune.theatre.CompanionLink.welcome.collectAsState()
+    if (known.isEmpty()) Panel(pad = 6.dp) { Actions { TextAction("Connect to AutoTune on a TV or PC", { openCompanion(null) }, icon = Ic.HOME, opens = true) } }
+    // one row each (3.0: only the last one had a row, so the other could not be chosen)
     else Column(Modifier.fillMaxWidth().settleIn().deckPlate()) {
         DeckColors {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(onClickLabel = "Open $remembered", onClick = openCompanion).padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(if (linkOpen) At.c.signal else At.c.line))
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(remembered, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    Muted(if (linkOpen) "connected" else "not connected")
+            known.forEachIndexed { i, c ->
+                if (i > 0) HorizontalDivider(color = At.c.line, modifier = Modifier.padding(start = 34.dp))
+                val lit = linkOpen && c.isNamed(on?.first)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 60.dp).clickable(onClickLabel = "Open ${c.name}", onClick = { openCompanion(c.name) }).padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(if (lit) At.c.signal else At.c.line))
+                    Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                        Text(c.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        Muted(if (lit) "connected" else "not connected")
+                    }
+                    AtIcon(Ic.CHEVRON, At.c.muted, size = 18.dp)
                 }
-                AtIcon(Ic.CHEVRON, At.c.muted, size = 18.dp)
             }
         }
     }
@@ -233,7 +240,6 @@ fun ResultsPage(s: UiState, vm: TuneViewModel, back: () -> Unit, go: (Tab) -> Un
     var rename by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
     var renameText by remember { mutableStateOf("") }
-    var discard by remember { mutableStateOf(false) }
     // the test went away (deleted elsewhere): nothing to show here
     if (s.currentTestId == null) {
         androidx.compose.runtime.LaunchedEffect(Unit) { back() }
@@ -250,10 +256,12 @@ fun ResultsPage(s: UiState, vm: TuneViewModel, back: () -> Unit, go: (Tab) -> Un
         // a finished test is not asking to be tuned again: its main key opens the EQ, and Continue is one of the other choices
         val finished = dev.autotune.testFinished(dev.autotune.hasKeptEq(s.profiles, s.currentTestId), s.resumeStep)
         val (next, why) = resultNext(s)
-        if (finished) PinAction("Open the EQ", { go(Tab.EQ) }, icon = Ic.EQ)
+        if (finished) PinAction("Open the EQ", { go(Tab.EQ) }, icon = Ic.EQ, sub = "kept EQ")
         else PinAction("Continue tuning", { vm.tuneContinue(); go(Tab.MEASURE) }, icon = Ic.TUNE, hint = why, sub = next)
         // The response is the visual proof of the result; keep its legend directly with the plot.
-        s.chart?.let { c ->
+        s.chart?.let { full ->
+            // a finished test asks for nothing: no "suggested, not applied yet" curve on it (3.0)
+            val c = if (finished) dev.autotune.ChartData(full.freqs, full.curves, full.target, null, full.eqLabel, null) else full
             Panel {
                 ResponseChart(c, height = 220.dp, showTarget = s.showTargetResults, onToggleTarget = { vm.setShowTarget(true, !s.showTargetResults) })
             }
@@ -375,23 +383,11 @@ fun ResultsPage(s: UiState, vm: TuneViewModel, back: () -> Unit, go: (Tab) -> Un
             }
     }
 
-    Fold("Manage test", summary = "Rename, discard the latest run, delete") {
+    Fold("Manage test", summary = "Rename, delete") {
         Actions {
             TextAction("Rename", { rename = true; renameText = s.testName }, icon = Ic.EDIT)
             TextAction("Delete test", { delete = true }, danger = true, icon = Ic.TRASH)
         }
-        if (s.runs.size >= 2) TextAction("Discard latest run", { discard = true }, danger = true, icon = Ic.TRASH)
-    }
-
-    if (discard) {
-        val last = s.runs.lastOrNull()
-        AlertDialog(
-            onDismissRequest = { discard = false },
-            title = { Text("Discard ${last?.label ?: "the latest run"}?") },
-            text = { Text("The reading is deleted and the suggested EQ goes back to the run before it. The stock run is never deleted.") },
-            confirmButton = { DialogKey("Discard", { discard = false; vm.discardLastRun() }, danger = true) },
-            dismissButton = { DialogKey("Keep it", { discard = false }) },
-        )
     }
 
     if (rename) {
@@ -574,11 +570,11 @@ private fun RunsDeck(s: UiState, vm: TuneViewModel) {
         val cols = runColumns()
         s.runs.forEach { r ->
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(onClickLabel = "Show or hide ${r.label}") { vm.toggleRun(r.index) },
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).toggleable(value = r.index in s.selectedRuns, role = androidx.compose.ui.semantics.Role.Checkbox) { vm.toggleRun(r.index) },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Checkbox(
-                    checked = r.index in s.selectedRuns, onCheckedChange = { vm.toggleRun(r.index) },
+                    checked = r.index in s.selectedRuns, onCheckedChange = null, modifier = Modifier.size(48.dp),
                     colors = CheckboxDefaults.colors(checkedColor = runColor(r.index), checkmarkColor = At.c.bg, uncheckedColor = At.c.muted),
                 )
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {

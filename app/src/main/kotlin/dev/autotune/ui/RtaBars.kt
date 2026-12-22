@@ -85,8 +85,11 @@ fun RtaBars(
                     if (db == 0) c.muted.copy(alpha = 0.7f) else c.line,
                     Offset(left, y(db.toDouble())), Offset(size.width, y(db.toDouble())), 1f,
                 )
-                drawText(tm, "$db", Offset(2.dp.toPx(), y(db.toDouble()) - 6.dp.toPx()), label)
+                tm.measure("$db", label, softWrap = false, maxLines = 1).let { l ->
+                    drawText(l, topLeft = Offset(2.dp.toPx(), (y(db.toDouble()) - l.size.height / 2f).coerceIn(0f, maxOf(0f, bottom - l.size.height))))
+                }
             }
+            var free = -1f
             for (i in 0 until n) {
                 val x0 = left + i * slot + (slot - barW) / 2f
                 val v = if (bars[i].isFinite()) bars[i] else yMin
@@ -112,7 +115,10 @@ fun RtaBars(
                 val f = Rta.CENTERS[i]
                 if (f in labelled) {
                     val t = if (f >= 1000) "${(f / 1000).toInt()}k" else "${f.toInt()}"
-                    drawText(tm, t, Offset(x0 - 3.dp.toPx(), bottom + 2.dp.toPx()), label)
+                    val l = tm.measure(t, label, softWrap = false, maxLines = 1)
+                    val at = (x0 + barW / 2f - l.size.width / 2f).coerceIn(left, maxOf(left, size.width - l.size.width))
+                    // a label that would touch the one before it is left out (large text)
+                    if (at >= free) { drawText(l, topLeft = Offset(at, bottom + 2.dp.toPx())); free = at + l.size.width + 3.dp.toPx() }
                 }
             }
         }

@@ -121,7 +121,8 @@ class LinkServer(
             val before = current
             current = conn
             mine = true
-            before?.let { runCatching { it.socket.close() } }
+            // the phone before is told why, so it does not come back and throw this one off (3.0)
+            before?.let { b -> writer.execute { runCatching { b.out.println(Msg.bye().encode()) }; runCatching { b.socket.close() } } }
             send(withPong(welcome(name)))
             onPhone(name)
             while (true) {

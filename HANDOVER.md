@@ -115,7 +115,8 @@ Not verified:
 - An AI review with a real key on a phone has not been run. The Gemini model ids (`gemini-3.8-flash`, `gemini-4-argon`, `gemini-3.5-flash-lite`) were taken from ai.google.dev on 2026-10-15 and may change.
 
 Known behaviour, not bugs:
-- Wireless Android Auto, and some car or app audio paths, can bypass the phone's EQ. The EQ check detects this, but the app cannot fix it.
+- Android Auto (3.0): `audio/CarAudio.kt` asks Android Auto whether it is connected (its `androidx.car.app.connection` provider, else the phone's car mode) and keeps the music apps' audio sessions: the ones they announce, plus Android's own list when the DUMP permission was given with adb. `SystemEq` then sits on those sessions instead of the output mix (`eqTargets`, never both). AutoTune's own sounds add their session (`CarAudio.own`), so what is measured gets the EQ the same way. Written from Android's source, not yet tried in a car: check that Android Auto reports itself, that the owner's music app announces its session, and that nothing plays with the EQ twice.
+- Some car or app audio paths can still bypass the phone's EQ. The EQ check detects this, but the app cannot fix it.
 - DynamicsProcessing on session 0 is phone-dependent.
 
 Unfinished, from the earlier backlog:
@@ -618,3 +619,12 @@ Frequency-dependent window (Measure > Advanced: Fixed / FDW 15, 8, 5 cycles), ha
 - Not verified: the TV or PC page connected (no TV or PC in the harness), the widget after deleting a home theatre, the ⋮ Rename/Delete dialogs opened from the picker on a phone (they open after the sheet closes), the Concept look.
 - 2.36.1: a full-screen graph (`ChartZoom`) is closed by `LaunchedEffect(tab, page)` in AutoTuneScreen, no longer by its chart or key leaving the composition (turning the phone re-lays the screen out, which closed it and let `turnFor` send the app back to portrait with auto-rotate off). Not verified on hardware.
 - 2.37.0: Hold peaks A/B. `TuneViewModel.peakKept` (A: `PeakKeep(bars, levelDb)`), `keepPeaks`/`clearKept`; A is drawn as `RtaBars(ghosts = ...)` caps, B as the white hold caps; `PeakCompare.largest` (`:dsp`, `ToneTest`) gives the "B +x dB at f" line. A is cleared when Hold is turned off and when tone and non-tone signals swap (their bars differ in meaning). `HoldKeys` and `LiveKeys` in LiveTab.kt. Not verified on hardware; the sideways layout was not rendered (the walk harness drives portrait only).
+
+## 3.0.0: the audit release (2026-12-22)
+
+- **TV and PC link**: `theatre/CompanionLink.kt` keeps a list (`Companion` in `TuningLogic.kt`, pref `companions`; the old single `companionName`… and `tvCode_*` are moved over once). `companionTarget` decides which one is wanted, `foundToOffer` what to offer. A device is told apart by its name only; two with one name still clash (see `BACKLOG.md`). `LinkServer` sends `bye` to a phone that is replaced.
+- **A stopped first reading**: `beforeNew` (the whole `UiState` before `tuneSetup`) and `putBack()` in `TuneViewModel.kt`; `eqPaused` switches the EQ back on.
+- **The EQ in use**: `useRun` after a run, `offerSuggestion` on entering Refine, `dropSuggestion` on leaving it. `deleteRun` moves `eqPick` and `tunedRunIdx` (`pickAfterRunDelete`, `indexAfterRunDelete`). Hand-made bands are also kept in pref `ownEq`.
+- **Saved tests**: optional line `spots=` (mic spots); older files take 3 for a car, 1 for a room (`spotsFor`).
+- **Colours**: `themeColors` ends with `withReadableStatus()`; good, warn and bad read 4.5:1 on every surface (tested in `ReleaseThreeTest`).
+- **Not verified on a device**: Android Auto, two TVs or PCs at once, two phones on one TV, the blocked-microphone dialog, TalkBack.

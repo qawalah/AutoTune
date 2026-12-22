@@ -75,7 +75,8 @@ class AtColors(
     fun copy(
         dark: Boolean = this.dark, bg: Color = this.bg, panel: Color = this.panel, panelHigh: Color = this.panelHigh,
         line: Color = this.line, text: Color = this.text, muted: Color = this.muted, signal: Color = this.signal,
-        onSignal: Color = this.onSignal, target: Color = this.target, shell: Color = this.shell, onShell: Color = this.onShell,
+        onSignal: Color = this.onSignal, good: Color = this.good, warn: Color = this.warn, bad: Color = this.bad,
+        target: Color = this.target, shell: Color = this.shell, onShell: Color = this.onShell,
         onShellMuted: Color = this.onShellMuted, deck: AtColors? = this.deck, edge: List<Color>? = this.edge,
     ) = AtColors(
         dark, bg, panel, panelHigh, line, text, muted, signal, onSignal, good, warn, bad, target, runs,
@@ -128,7 +129,7 @@ private val BraunDeckLight = AtColors(
     bg = Color(0xFFE9E7E1), panel = Color(0xFFF3F2EE), panelHigh = Color(0xFFE4E2DC), line = Color(0xFFC9C7C0),
     text = Color(0xFF232321), muted = Color(0xFF5E5C57),
     signal = Color(0xFFBF3C18), onSignal = Color(0xFFFFFFFF),
-    good = Color(0xFF3D7F3A), warn = Color(0xFF805C00), bad = Color(0xFFB3261E),
+    good = Color(0xFF2F6F2C), warn = Color(0xFF805C00), bad = Color(0xFFB3261E),
     target = Color(0xFF232321), runs = BraunRunsLight,
     shell = Color(0xFFF3F2EE), onShell = Color(0xFF232321), onShellMuted = Color(0xFF5E5C57),
     teak = Color(0xFFB07446), alu = Color(0xFFB9BAB8),
@@ -139,7 +140,7 @@ private val BraunLight = AtColors(
     bg = Color(0xFF2B2B29), panel = Color(0xFF353533), panelHigh = Color(0xFF3A3A37), line = Color(0xFF4E4E49),
     text = Color(0xFFECEAE4), muted = Color(0xFFA3A19A),
     signal = Color(0xFFF0663A), onSignal = Color(0xFF1A0A03),
-    good = Color(0xFF6CB866), warn = Color(0xFFE9C14A), bad = Color(0xFFFF6B5E),
+    good = Color(0xFF6CB866), warn = Color(0xFFE9C14A), bad = Color(0xFFFF8276),
     target = Color(0xFFECEAE4), runs = BraunRunsDark,
     shell = Color(0xFF2B2B29), onShell = Color(0xFFECEAE4), onShellMuted = Color(0xFFA3A19A),
     teak = Color(0xFFB07446), alu = Color(0xFFB9BAB8),
@@ -176,7 +177,7 @@ private val GraphiteLight = AtColors(
     bg = Color(0xFFD5D5D2), panel = Color(0xFFC6C6C2), panelHigh = Color(0xFFE3E3E0), line = Color(0xFFA9A9A4),
     text = Color(0xFF1B1B1B), muted = Color(0xFF4D4D4A),
     signal = Color(0xFF353534), onSignal = Color(0xFFF2F2EF),
-    good = Color(0xFF2F6F2C), warn = Color(0xFF6E4F00), bad = Color(0xFFA3221B),
+    good = Color(0xFF1F5A1D), warn = Color(0xFF644800), bad = Color(0xFF951E18),
     target = Color(0xFF1B1B1B),
     runs = listOf(
         Color(0xFF6E6E6A), Color(0xFF2A4A78), Color(0xFF2F6F2C), Color(0xFF6A3C8C),
@@ -207,7 +208,7 @@ private val BlackLight = AtColors(
     bg = Color(0xFFDADAD7), panel = Color(0xFFCACAC6), panelHigh = Color(0xFFE8E8E5), line = Color(0xFFAEAEA9),
     text = Color(0xFF151515), muted = Color(0xFF4F4F4C),
     signal = Color(0xFFC2410C), onSignal = Color(0xFFFFFFFF),
-    good = Color(0xFF2F6F2C), warn = Color(0xFF6E4F00), bad = Color(0xFFA3221B),
+    good = Color(0xFF205C1E), warn = Color(0xFF684A00), bad = Color(0xFF9C2019),
     target = Color(0xFF151515),
     runs = listOf(
         Color(0xFF6E6E6A), Color(0xFF2A4A78), Color(0xFF2F6F2C), Color(0xFF6A3C8C),
@@ -239,7 +240,7 @@ private val WhiteBody = AtColors(
     bg = Color(0xFFFFFFFF), panel = Color(0xFFF4F4F2), panelHigh = Color(0xFFE8E8E5), line = Color(0xFFC4C4BF),
     text = Color(0xFF1B1B1A), muted = Color(0xFF575753),
     signal = Color(0xFFBF3C18), onSignal = Color(0xFFFFFFFF),
-    good = Color(0xFF3D7F3A), warn = Color(0xFF805C00), bad = Color(0xFFB3261E),
+    good = Color(0xFF2F6F2C), warn = Color(0xFF805C00), bad = Color(0xFFB3261E),
     target = Color(0xFF1B1B1A), runs = BraunRunsLight,
     shell = Color(0xFFFFFFFF), onShell = Color(0xFF1B1B1A), onShellMuted = Color(0xFF575753),
     teak = Color(0xFFB07446), alu = Color(0xFFB9BAB8),
@@ -260,7 +261,7 @@ private val ConceptLight = AtColors(
     bg = Color(0xFFE8E7E3), panel = Color(0xFFF2F1EE), panelHigh = Color(0xFFDEDDD8), line = Color(0xFFCFCEC8),
     text = Color(0xFF252523), muted = Color(0xFF57564F),
     signal = Color(0xFFD9501A), onSignal = Color(0xFFFFFFFF),
-    good = Color(0xFF3D7F3A), warn = Color(0xFF805C00), bad = Color(0xFFB3261E),
+    good = Color(0xFF2F6F2C), warn = Color(0xFF765500), bad = Color(0xFFB3261E),
     target = Color(0xFF252523), runs = BraunRunsLight,
     shell = Color(0xFFEEEDEA), onShell = Color(0xFF252523), onShellMuted = Color(0xFF57564F),
     alu = Color(0xFFC9C8C3),
@@ -414,6 +415,15 @@ fun AtColors.withPalette(p: Palette): AtColors {
     return recolour(Ground.BODY, body, null, ink, rule, accent).copy(deck = d.recolour(Ground.DECK, null, plate, ink, rule, accent))
 }
 
+/** Good, warn and bad as they read on this body and, for a look with decks, on its deck (3.0). */
+fun AtColors.withReadableStatus(isDeck: Boolean = false): AtColors {
+    // the surfaces text sits on: a deck has no page of its own, and a body with decks draws no plates
+    val grounds = (if (isDeck) listOf(panel, panelHigh) else if (deck == null) listOf(bg, panel, panelHigh) else listOf(bg, panelHigh)).map { it.argb() }
+    fun ok(c: Color) = Color(dev.autotune.readableStatus(c.argb(), text.argb(), grounds))
+    val g = ok(good); val w = ok(warn); val b = ok(bad); val d = deck?.withReadableStatus(isDeck = true)
+    return if (g == good && w == warn && b == bad && d === deck) this else copy(good = g, warn = w, bad = b, deck = d)
+}
+
 /** The Material colours for a palette, so drop-downs, dialogs and menus match the body or the deck they sit on. */
 fun atScheme(at: AtColors): androidx.compose.material3.ColorScheme {
     val container = androidx.compose.ui.graphics.lerp(at.panel, at.signal, if (at.dark) 0.22f else 0.18f)
@@ -506,7 +516,7 @@ private fun surfaces(look: Look, dark: Boolean, p: Palette): AtColors {
 
 /** The colours the app draws with: the look in its day or night version, then the accent, then the user's palette. */
 fun themeColors(look: Look, dark: Boolean, accent: dev.autotune.Accent, palette: Palette): AtColors =
-    surfaces(look, dark, palette).withAccent(accent).withPalette(palette)
+    surfaces(look, dark, palette).withAccent(accent).withPalette(palette).withReadableStatus()
 
 /** The text colour on each surface text sits on: the body and the decks, or the plates of a look without decks. */
 private fun textInks(c: AtColors): List<Long> = listOfNotNull(c.text.argb(), c.deck?.text?.argb())

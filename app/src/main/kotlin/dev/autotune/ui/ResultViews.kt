@@ -254,6 +254,14 @@ fun FollowAndChecks(s: UiState, vm: dev.autotune.TuneViewModel) {
         }
     }
     if (s.checkSuggestions.isNotEmpty()) {
+        val askState = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+        if (askState.value) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { askState.value = false },
+            title = { Text("Measure ${s.testName}'s stock again?") },
+            text = { Text("It replaces the stock reading and deletes the ${dev.autotune.countText(s.runs.size - 1, "run")} after it.") },
+            confirmButton = { DialogKey("Measure now", { askState.value = false; vm.doCheck(dev.autotune.CheckAction.REMEASURE_STOCK) }, danger = true) },
+            dismissButton = { DialogKey("Cancel", { askState.value = false }) },
+        )
         Group("Worth checking", divider = false) {
             s.checkSuggestions.forEach { c ->
                 // the check is the action itself; why it is worth doing is in its bubble
@@ -264,7 +272,7 @@ fun FollowAndChecks(s: UiState, vm: dev.autotune.TuneViewModel) {
                                 AtIcon(Ic.INFO, At.c.warn, Modifier.padding(start = 2.dp, end = 10.dp), 20.dp)
                                 Text(c.title, style = MaterialTheme.typography.titleSmall)
                             }
-                        } else Actions { TextAction(c.title, { vm.doCheck(c.action) }, icon = Ic.ALERT) }
+                        } else Actions { TextAction(c.title, { if (c.action == dev.autotune.CheckAction.REMEASURE_STOCK && s.runs.size > 1) askState.value = true else vm.doCheck(c.action) }, icon = Ic.ALERT) }
                     }
                     InfoButton(c.title, c.why, small = true)
                 }

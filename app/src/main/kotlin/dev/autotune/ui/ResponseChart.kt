@@ -27,6 +27,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -232,14 +235,17 @@ private fun ChartCanvas(data: ChartData, modifier: Modifier, showTarget: Boolean
     // the cursor: touch or drag across the chart to read each shown curve at that frequency; a tap on it again clears it
     var cursor by androidx.compose.runtime.remember(data.freqs.size, data.curves.size) { androidx.compose.runtime.mutableStateOf<Float?>(null) }
     val bubble = TextStyle(fontFamily = AtFigures, fontSize = 12.sp, color = c.text, fontFeatureSettings = "tnum")
+    val spoken = dev.autotune.chartSpoken(data.curves.filter { "run:" + it.label !in hidden }.map { it.label to it.values }, data.target.takeIf { showTarget }, data.freqs)
     Canvas(
-        modifier
+        modifier.semantics { contentDescription = spoken }
             .pointerInput(data) { detectTapGestures { p -> cursor = if (cursor != null && kotlin.math.abs(cursor!! - p.x) < 24.dp.toPx()) null else p.x } }
             .pointerInput(data) { detectHorizontalDragGestures(onDragStart = { p -> cursor = p.x }) { change, _ -> cursor = change.position.x } },
     ) {
-        val left = 30.dp.toPx()
-        val bottom = size.height - 16.dp.toPx()
-        val right = 16.dp.toPx()
+        // room for the labels as they really are: at a large text size fixed gutters cut them (3.0)
+        val kSize = tm.measure("20k", label, softWrap = false, maxLines = 1).size
+        val left = maxOf(30.dp.toPx(), tm.measure("-20", label, softWrap = false, maxLines = 1).size.width + 6.dp.toPx())
+        val bottom = size.height - maxOf(16.dp.toPx(), kSize.height + 2.dp.toPx())
+        val right = maxOf(16.dp.toPx(), kSize.width / 2f + 2.dp.toPx())
         val w = size.width - left - right
         fun x(f: Double) = (left + w * (ln(f / 20.0) / ln(1000.0))).toFloat()
         fun y(db: Double) = (bottom * (1.0 - (db.coerceIn(yMin, yMax) - yMin) / (yMax - yMin))).toFloat()
@@ -256,7 +262,9 @@ private fun ChartCanvas(data: ChartData, modifier: Modifier, showTarget: Boolean
                 when { db == 0 -> c.muted; db % 10 == 0 -> major; else -> minor },
                 Offset(left, yy), Offset(size.width - right, yy), if (db == 0) 1.5.dp.toPx() else if (db % 10 == 0) hair * 2 else hair,
             )
-            if (db % 10 == 0) drawText(tm, "$db", Offset(2.dp.toPx(), yy - 7.dp.toPx()), label)
+            if (db % 10 == 0) tm.measure("$db", label, softWrap = false, maxLines = 1).let { l ->
+                drawText(l, topLeft = Offset(2.dp.toPx(), (yy - l.size.height / 2f).coerceIn(0f, bottom - l.size.height)))
+            }
             db += 5
         }
         for (decade in listOf(10, 100, 1000, 10000)) for (kk in 1..9) {
@@ -265,9 +273,15 @@ private fun ChartCanvas(data: ChartData, modifier: Modifier, showTarget: Boolean
             drawLine(if (kk == 1) major else minor, Offset(x(f.toDouble()), 0f), Offset(x(f.toDouble()), bottom), if (kk == 1) hair * 2 else hair)
         }
         drawLine(major, Offset(left, bottom), Offset(size.width - right, bottom), hair * 2)
+        // both ends always; one between them only where it does not touch its neighbours
+        var free = -1f
+        val lastStart = x(20000.0) - kSize.width / 2f
         for (f in listOf(20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000)) {
-            val t = if (f >= 1000) "${f / 1000}k" else "$f"
-            drawText(tm, t, Offset(x(f.toDouble()) - 6.dp.toPx(), bottom + 2.dp.toPx()), label)
+            val l = tm.measure(if (f >= 1000) "${f / 1000}k" else "$f", label, softWrap = false, maxLines = 1)
+            val at = x(f.toDouble()) - l.size.width / 2f
+            if (f != 20000 && (at < free || at + l.size.width > lastStart - 4.dp.toPx())) continue
+            drawText(l, topLeft = Offset(at, bottom + 2.dp.toPx()))
+            free = at + l.size.width + 4.dp.toPx()
         }
 
         fun curve(values: DoubleArray, color: Color, width: Float, dashed: Boolean = false, dotted: Boolean = false) {
@@ -341,7 +355,7 @@ private fun Legend(data: ChartData, showTarget: Boolean, onToggleTarget: (() -> 
 private fun Key(text: String, color: Color, on: Boolean = true, dashed: Boolean = false, dotted: Boolean = false, thin: Boolean = false, onClick: (() -> Unit)? = null) {
     val muted = At.c.muted
     Row(
-        (if (onClick != null) Modifier.heightIn(min = 40.dp).clickable(role = androidx.compose.ui.semantics.Role.Switch, onClickLabel = if (on) "Hide $text" else "Show $text", onClick = onClick) else Modifier),
+        (if (onClick != null) Modifier.heightIn(min = 40.dp).toggleable(value = on, role = androidx.compose.ui.semantics.Role.Switch, onValueChange = { onClick() }) else Modifier),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Canvas(Modifier.size(width = 20.dp, height = 10.dp)) {
@@ -357,6 +371,6 @@ private fun Key(text: String, color: Color, on: Boolean = true, dashed: Boolean 
             )
         }
         // a hidden curve's name is greyed with its stroke, never struck through (2.32)
-        Text("  $text", style = MaterialTheme.typography.bodySmall, color = if (on) At.c.text else At.c.muted.copy(alpha = 0.7f))
+        Text("  $text", style = MaterialTheme.typography.bodySmall, color = if (on) At.c.text else At.c.muted)
     }
 }

@@ -33,6 +33,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -79,8 +81,10 @@ private fun playing(t: Double): Pair<String, Float> {
 fun MeasureOverlay(v: MeasureView, s: UiState, vm: TuneViewModel, backEnabled: Boolean = true) {
     val level by LiveCapture.level.collectAsState()
     val wave by LiveCapture.wave.collectAsState()
-    val clock: State<Long> = produceState(System.currentTimeMillis()) {
-        while (true) withFrameMillis { value = System.currentTimeMillis() }
+    // it only runs while something counts: the sweep, or the seconds to the next spot
+    val counts = v.stage == MeasureStage.MEASURING || v.stage == MeasureStage.SPOT_DONE
+    val clock: State<Long> = produceState(System.currentTimeMillis(), counts) {
+        while (counts) withFrameMillis { value = System.currentTimeMillis() }
     }
     val busy = s.busy && (v.stage == MeasureStage.MEASURING || v.stage == MeasureStage.ANALYSING)
     // the screen stays on while it measures, and between the spots of a reading (2.31)
@@ -111,7 +115,7 @@ fun MeasureOverlay(v: MeasureView, s: UiState, vm: TuneViewModel, backEnabled: B
     val sub = when (v.stage) {
         // a status of its own while measuring (the second sweep after a Bluetooth pause) comes before the standing hint
         MeasureStage.MEASURING -> v.message.takeIf { it.isNotBlank() }
-            ?: if (v.phoneRoute) "Keep still and quiet while the sweep plays." else "Play the file on the other device now."
+            ?: if (v.phoneRoute) "Keep still and quiet while the sweep plays." else dev.autotune.otherDeviceLine(headline.startsWith("Start beeps heard"), dev.autotune.equipmentDevice(s.equipment))
         MeasureStage.ANALYSING -> "Finding the sweep and checking the reading"
         MeasureStage.SAVED -> v.result
         else -> v.message.takeIf { it.isNotBlank() }
@@ -226,7 +230,9 @@ fun MeasureOverlay(v: MeasureView, s: UiState, vm: TuneViewModel, backEnabled: B
             }
         }
         // Simple: every check green is one line that opens the list (2.32)
-        if (!isAdvanced() && dev.autotune.allChecksPassed(v.checks.map { it.state })) Fold("Checks", summary = "all ${v.checks.size} passed") { rows() }
+        // Simple, while it plays: nothing is checked yet, and the list pushed Stop off the screen (3.0)
+        if (!isAdvanced() && busy) Unit
+        else if (!isAdvanced() && dev.autotune.allChecksPassed(v.checks.map { it.state })) Fold("Checks", summary = "all ${v.checks.size} passed") { rows() }
         else Group("Checks", divider = false) { rows() }
 
         when {
@@ -243,7 +249,7 @@ fun MeasureOverlay(v: MeasureView, s: UiState, vm: TuneViewModel, backEnabled: B
             v.stage == MeasureStage.FAILED -> {
                 // what the Stock and Verify pages used to offer after a failure lives here now
                 LevelResult(s)
-                PrimaryButton("Try again", { vm.measure() }, Modifier.fillMaxWidth(), icon = Ic.AGAIN, enabled = !s.busy)
+                PrimaryButton("Try again", { if (v.eqCheck) vm.eqCheck() else vm.measure() }, Modifier.fillMaxWidth(), icon = Ic.AGAIN, enabled = !s.busy)
                 Actions {
                     TextAction("Check the level", vm::levelCheck, enabled = !s.busy, icon = Ic.LIVE)
                     TextAction("Ask AI why", vm::aiExplainFailure, icon = Ic.AI, opens = true)
@@ -271,13 +277,16 @@ private fun Pilot(color: androidx.compose.ui.graphics.Color, blink: Boolean, siz
 @Composable
 private fun CheckRow(c: CheckItem, current: Boolean) {
     // each check is a pilot light: grey waiting, blinking in the accent while it runs, then green, yellow or red
-    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).semantics(mergeDescendants = true) {
+        stateDescription = when (c.state) { 0 -> "waiting"; 1 -> "passed"; 2 -> "warning"; else -> "failed" }
+    }, verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
             when (c.state) {
                 0 -> if (current) Pilot(At.c.signal, blink = true, size = 10.dp) else Box(Modifier.size(10.dp).clip(CircleShape).background(At.c.line))
                 1 -> Box(Modifier.size(10.dp).clip(CircleShape).background(At.c.good))
-                2 -> Box(Modifier.size(10.dp).clip(CircleShape).background(At.c.warn))
-                else -> Box(Modifier.size(10.dp).clip(CircleShape).background(At.c.bad))
+                // a shape as well as a colour (3.0)
+                2 -> AtIcon(Ic.ALERT, At.c.warn, size = 18.dp)
+                else -> AtIcon(Ic.ALERT, At.c.bad, size = 18.dp)
             }
         }
         Spacer(Modifier.width(10.dp))

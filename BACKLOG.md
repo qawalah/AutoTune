@@ -1,5 +1,20 @@
 # AutoTune backlog
 
+## Open after the 3.0.0 audit (2026-12-22)
+To decide (owner):
+- EQ tab with 10 bands: the faders are about 28 dp wide, narrower than a finger. Two rows, or scrolling as with 15 bands?
+- Left/right and subwoofer checks sit in Set up (owner, 2026-11-11) but belong to a measured test: move them to its results?
+- The EQ list shows the best run and "Kept EQ" separately, even when they are the same. Merge them?
+- The accent is set in Appearance and in Palette. Keep one?
+- Advanced lengthens some texts (`say()` in `TuneTab.kt`), against "controls, never paragraphs". Drop them?
+- "Preview in the app" in Simple, and seven tutorial cards: needed?
+To build:
+- Tell TVs and PCs apart by an id, not their name: two with one name still clash.
+- Read saved tests off the main thread; redraw less while measuring.
+- Say on and off to screen readers on the TV's EQ key, home theatre rows and tutorial lights.
+- Tablets: a widest width for the page.
+- Try in the car: the EQ on Android Auto (3.0.0), with the owner's music app.
+
 ## Live: compare two held peaks (asked 2026-11-14): done in 2.37.0
 Hold peaks (2.33.0) keeps the highest each bar and the loudest peak have reached until Reset. Ask: keep one recording of peaks, start a new one, and compare the two.
 - Flow idea: with Hold peaks on, a **Keep** key stores the held bars (and the held level peak) as recording A and starts a fresh hold, B. The spectrum draws A as a coloured cap (the same ghost caps `RtaBars(ghosts = ...)` already draws for ticked runs) and B as the white cap; the level panel reads both ("A -3.2, B -1.8 dBFS") and the difference per bar can be shown on tap.

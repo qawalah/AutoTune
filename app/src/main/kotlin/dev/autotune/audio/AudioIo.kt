@@ -189,6 +189,7 @@ object MeasurementRunner {
             val recorder = buildRecorder(fs, mic)
             val track = buildTrack(fs)
             if (output != null) track.preferredDevice = output
+            CarAudio.own(track.audioSessionId)
             val stopAt = java.util.concurrent.atomic.AtomicInteger(Int.MAX_VALUE)
             val gotA = java.util.concurrent.atomic.AtomicInteger(0)
             try {
@@ -225,6 +226,7 @@ object MeasurementRunner {
                 runCatching { recorder.stop() }
                 recorder.release()
                 runCatching { track.stop() }
+                CarAudio.ownDone(track.audioSessionId)
                 track.release()
             }
             result.copyOf(minOf(gotA.get(), cap))
@@ -411,6 +413,7 @@ class ClipPlayer {
         setChain(c)
         job = scope.launch(Dispatchers.IO) {
             val track = MeasurementRunner.buildTrack(clip.fs)
+            CarAudio.own(track.audioSessionId)
             output?.let { track.preferredDevice = it }
             try {
                 track.play()
@@ -432,6 +435,7 @@ class ClipPlayer {
                 }
             } finally {
                 runCatching { track.stop() }
+                CarAudio.ownDone(track.audioSessionId)
                 track.release()
                 withContext(Dispatchers.Main) { onStopped() }
             }
@@ -473,6 +477,7 @@ class TonePlayer {
         synth = s
         job = scope.launch(Dispatchers.IO) {
             val track = MeasurementRunner.buildTrack(fs, bufferMs = 100)
+            CarAudio.own(track.audioSessionId)
             output?.let { track.preferredDevice = it }
             try {
                 track.play()
@@ -490,6 +495,7 @@ class TonePlayer {
                 }
             } finally {
                 runCatching { track.stop() }
+                CarAudio.ownDone(track.audioSessionId)
                 track.release()
             }
         }

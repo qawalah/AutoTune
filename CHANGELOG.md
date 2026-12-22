@@ -4,6 +4,29 @@ Format: [Semantic Versioning](https://semver.org). Version lives in `gradle.prop
 (`APP_VERSION_NAME`, `APP_VERSION_CODE`); release by bumping both, adding an entry here, committing and tagging `vX.Y.Z`.
 Everything below is untested on a real device and microphone unless stated.
 
+## [3.0.0] - 2026-12-22
+A full audit (design, processes, the TV/PC link, accessibility) and the work that answered it. Checked with the unit tests and on the real screens in the walk-through harness (pretend car); not on a phone, a TV, a PC or in a car.
+### Fixed
+- **The EQ did not reach the music on Android Auto.** The EQ sat on the phone's output mix, and Android Auto takes the music out before that mix. While Android Auto is connected the EQ now sits on the music apps themselves, and off the mix, so nothing is equalised twice. It needs the music app to announce its sound, as most do: the EQ tab names the apps it is on, or says to close and reopen the music app. For apps that never announce it, the EQ tab's info says how to allow AutoTune once from a computer. Old "the EQ does not reach this output" verdicts are cleared once, so they can be checked again. **Not yet tried in a car.**
+- **The phone kept looking for the wrong TV or PC.** It remembered one device only and tried again and again to reach that one, whichever you had asked for. Every paired TV and PC is now remembered with its own code, address and EQ. Opening a row or a home theatre looks for that device; with several found, you choose by name; Cancel stops the search; Forget removes one. The widget always means the device it names. When another phone takes over a TV or PC, the first is told and stops, so the two no longer throw each other off.
+- **"Measure the stock system again" in Set up could wipe a finished test.** The key is gone from there; on a result it names the test and what is deleted, and asks first.
+- **Stopping a new test's first reading lost the finished tune and left the EQ off.** Everything comes back as it was: the open test, the tune and the EQ.
+- **After a run, the EQ that was measured stays in use.** Before, the next suggestion, not measured yet, quietly took its place and played. Only Refine offers the new one, and leaving Refine puts the measured one back.
+- **Reopened tests**: the number of mic spots is kept (a 3-spot car was measured with 1), Refine opens on the suggestion, and another test's "Continue" no longer shows on a finished one.
+- **Deleting a run** keeps the right EQ and figure in use, and the next run never gets a name that is already there.
+- **Deleting a saved EQ that is playing** switches it off; saving an EQ puts it in use under its name. Your own bands stay in the list while another EQ is in use.
+- **"Try again" on a failed EQ check** repeats the check; it used to add a run.
+- "Yes, AutoTune is on the TV" is remembered once the TV or PC really answers. A microphone refused for good offers the app's settings. Renaming "Car" to "car" no longer gives "car (2)". Clearing the diagnostics asks first.
+### Changed
+- **Measuring (Simple)**: Stop is always on the screen; the checks come after the sweep.
+- **Set up**: no equipment is marked before you have picked one; the line above the key says what a good reading needs ("engine off · car EQ flat · mic at your head"); its answers survive a look at another tab; mic spots are asked once, not twice.
+- **Tune screen (Simple)**: one large key; the mic is asked for when it is needed. The tuned card names the test, says when another EQ is in use, and opens the results.
+- **Refine**: "Other ways to apply it" under the recommended one; Back from "Set it on the head unit" returns to the ways.
+- **Tests** shows the kept EQ's figure, as the Tune screen does. A finished test's graph no longer draws a "suggested EQ, not applied yet".
+- **Easier to read**: green, amber and red text is legible on every look, light and dark. Graph labels are no longer cut off at large text sizes, and the round key's name stays on one line.
+- **Screen readers** hear what a graph shows, headings, and whether a curve or run is shown.
+- **Settings**: the default target can be "By equipment", which is what an unset one always did.
+
 ## [2.37.1] - 2026-11-22
 ### Fixed
 - **The AI review failed with Claude: "tool_choice: type "tool" and "any" are not supported for this model".** The current Claude models refuse a forced tool call. The review now sends `tool_choice: auto` and asks, in the request, to answer only through the report tool; the reply is read the same way as before. Gemini is unchanged.

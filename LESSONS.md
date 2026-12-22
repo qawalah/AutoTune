@@ -59,6 +59,24 @@ From `AUDIT-2026-11-13.md` (all three parts) and the 2.36.0 work that answered i
 - **Limit wrong pairing codes across all connections.** (2026-11-13) → DevStore (sent 2026-11-14)
 - **Serialise reconnects.** *The page, the retry and the widget cut each other's link.* (2026-11-13) → DevStore (sent 2026-11-14)
 
+## Several devices, several states (3.0)
+
+- **A list of devices, never one slot, and every search has a target.** *The phone remembered one TV or PC; the connect page and its retry had no idea which one was wanted, so they kept looking for the last one.* (2026-12-22) → DevStore
+- **Tell the loser when a connection is taken over.** *Two phones on one TV each reconnected on being dropped and threw the other off for ever.* (2026-12-22) → DevStore
+- **A flow that has not saved anything yet must put everything back when it is stopped.** *A new test switched the EQ off and closed the finished tune before its first reading; Stop left both gone.* (2026-12-22) → DevStore
+- **What plays is what was measured or picked; a suggestion is never put in use by itself.** *Saving a run swapped the EQ for the next, unmeasured suggestion.* (2026-12-22)
+- **A tool that acts on the open item does not belong inside "new".** *Set up for a new test held "Measure the stock again", which deleted the open test's runs.* (2026-12-22) → DevStore
+- **Never tie a reference to a position in a list that can shrink**, or move it with every delete. *Deleting a run left the EQ in use pointing at the wrong one, and made two "Run 2".* (2026-12-22) → DevStore
+- **Remember "it is installed" when it answers, not when the user says so.** (2026-12-22) → DevStore
+
+## Sound on Android
+
+- **An effect on the output mix (session 0) only reaches the ordinary media outputs.** Android Auto, casting and recorders take a player's sound to another output; only an effect on the player's own session follows it there. Use one or the other, never both, or the music gets it twice. *The EQ never reached the music on Android Auto; the app only warned about it.* (2026-12-22) → DevStore
+
+## Colour
+
+- **When a palette can swap a surface from dark to light, every colour on it is checked, not only the text ink.** *The default look's light page kept the dark page's pale red and green, about 2:1.* (2026-12-22) → DevStore
+
 ## Auditing and testing
 
 - **Run the real screens, in every mode, and do the destructive things.** *Two audits walked Simple only, never deleted anything and never pressed Back while measuring.* (2026-11-14) → DevStore (sent 2026-11-14)
