@@ -5,13 +5,23 @@ import android.os.Build
 import dev.autotune.audio.AutoTuneWidgets
 import dev.autotune.link.LinkMsg
 import dev.autotune.link.Msg
+import dev.autotune.Companion
+import dev.autotune.CompanionMatch
+import dev.autotune.companionMatch
+import dev.autotune.companionsFrom
+import dev.autotune.companionsText
+import dev.autotune.migrateCompanions
 import dev.autotune.reconnectDelayMs
+import dev.autotune.withCompanion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -26,7 +36,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * Now: one link outlives every screen; a keep-alive goes out every [PING_MS] (TCP keep-alive too), so a dead link is
  * noticed; the TV or PC, its address and its code are remembered, and a link that drops (not by Disconnect) is tried
- * again by itself ([reconnectDelayMs]); the page and the widget reconnect on demand ([ensure]).
+ * again by itself ([reconnectDelayMs]); the page and the widget reconnect on demand ([reach]).
+ *
+ * 3.0: every TV and PC is remembered on its own, and every try names the one it is for: the phone never looks for,
+ * connects to, or sends an EQ meant for, another.
  */
 object CompanionLink {
     private const val PING_MS = dev.autotune.link.PING_SECONDS * 1000L
@@ -44,25 +57,41 @@ object CompanionLink {
     /** True while a dropped link is being tried again. */
     val reconnecting: StateFlow<Boolean> = _reconnecting
 
-    /** False after Disconnect: a drop is then not tried again (the page and the widget still can). */
-    @Volatile private var wanted = false
+    private val _known = MutableStateFlow<List<Companion>>(emptyList())
+    /** Every TV and PC paired with this phone, the last paired first (3.0; one was remembered before). */
+    val known: StateFlow<List<Companion>> = _known
+    private val _notice = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    /** Why a link ended or stopped being tried, in words for the page. */
+    val notice: SharedFlow<String> = _notice
+
+    /** The one whose dropped link is tried again; null after Disconnect or while another is being connected. */
+    @Volatile private var wanted: String? = null
+    /** Disconnect was pressed: opening the page does not connect by itself until something is connected again. */
+    @Volatile var stayOff = false; private set
     private var pinger: Job? = null
     private var retry: Job? = null
 
-    private val prefs get() = app.getSharedPreferences("autotune_prefs", Context.MODE_PRIVATE)
+    private val prefs get() = prefs(app)
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("autotune_prefs", Context.MODE_PRIVATE)
 
     @Synchronized
     fun init(ctx: Context) {
         if (::app.isInitialized) return
         app = ctx.applicationContext
+        _known.value = companions(app)
         link = LinkClient(app, scope)
         scope.launch {
             link.open.collect { open ->
                 pinger?.cancel()
                 if (open) pinger = scope.launch { while (true) { delay(PING_MS); link.send(Msg.ping()) } }
-                else {
+                else if (!link.open.value) {
+                    val was = _welcome.value?.first
                     _welcome.value = null
-                    if (wanted) retryLater()
+                    if (link.replaced) {
+                        // two phones each reconnecting would throw the other off for ever
+                        wanted = null
+                        _notice.tryEmit("Another phone connected to ${was ?: "it"}.")
+                    } else wanted?.let(::retryLater)
                 }
                 AutoTuneWidgets.update(app)
             }
@@ -70,95 +99,191 @@ object CompanionLink {
         // the TV's EQ state, kept for the widget (it shows it with the app closed)
         scope.launch {
             link.incoming.collect { m ->
-                if (m.type == Msg.EQ_STATE) { prefs.edit().putBoolean(PREF_EQ_ON, m["on"] == "1").apply(); AutoTuneWidgets.update(app) }
+                if (m.type == Msg.EQ_STATE) _welcome.value?.first?.let { n -> update(n) { it.copy(eqOn = m["on"] == "1") } }
             }
         }
     }
 
     val open: Boolean get() = ::link.isInitialized && link.open.value
 
-    /** The remembered TV or PC, or null before the first pairing. */
-    fun rememberedName(ctx: Context): String? = ctx.getSharedPreferences("autotune_prefs", Context.MODE_PRIVATE).getString(PREF_NAME, null)
+    // ---- what is remembered of each
+
+    /** The companions from the settings; a phone from before 3.0 has its one, and the codes of others, brought over. */
+    @Synchronized
+    fun companions(ctx: Context): List<Companion> {
+        val p = prefs(ctx)
+        p.getString(PREF_ALL, null)?.let { return companionsFrom(it) }
+        val last = p.getString("companionName", null)?.let { n ->
+            Companion(
+                n, p.getString("companionCode", null).orEmpty(), p.getString("companionKind", null)?.let { it == Msg.KIND_PC }, p.getString("companionHost", null),
+                p.getInt("companionPort", 0), null, p.getBoolean("companionEqOn", false), p.getString("companionBase", null),
+                p.getString("companionSpeakers", null), p.getString("companionBaseTest", null)?.ifBlank { null },
+            )
+        }
+        val codes = p.all.filterKeys { it.startsWith("tvCode_") }.mapNotNull { (k, v) -> (v as? String)?.let { k.removePrefix("tvCode_") to it } }.toMap()
+        return migrateCompanions(last, codes).also { p.edit().putString(PREF_ALL, companionsText(it)).apply() }
+    }
+
+    /** The last paired: the one the widget plays to. */
+    fun last(ctx: Context): Companion? = companions(ctx).firstOrNull()
+
+    fun find(name: String?): Companion? = _known.value.firstOrNull { it.isNamed(name) }
+
+    @Synchronized
+    private fun store(all: List<Companion>) {
+        prefs.edit().putString(PREF_ALL, companionsText(all)).apply()
+        _known.value = all
+        AutoTuneWidgets.update(app)
+    }
+
+    /** Changes what is remembered of [name]; nothing when it is not known. */
+    @Synchronized
+    fun update(name: String, change: (Companion) -> Companion) {
+        val all = _known.value
+        val now = all.map { if (it.isNamed(name)) change(it) else it }
+        if (now != all) store(now)
+    }
+
+    /** Forgets [name]: its code and EQ go, and it is no longer looked for. Its home theatres stay. */
+    fun forget(name: String) {
+        if (_welcome.value?.first.equals(name, true) || wanted.equals(name, true)) disconnect()
+        store(_known.value.filter { !it.isNamed(name) })
+    }
+
+    // ---- connecting
 
     private fun phoneName() = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
 
-    /** Pairs with a TV or PC found on the Wi-Fi; remembers it. */
-    suspend fun connect(tv: FoundTv, code: String): LinkMsg = connecting.withLock { connectFound(tv, code) }
+    /** Pairs with a TV or PC found on the Wi-Fi; remembers it. Anything being tried by itself gives way. */
+    suspend fun connect(tv: FoundTv, code: String): LinkMsg {
+        stopTrying()
+        return connecting.withLock { paired(opened { link.connect(tv, code, phoneName()) }, tv.name, tv.name, code, null) }
+    }
 
     /** Pairs with a TV or PC by its address; remembers it. */
-    suspend fun connect(host: String, port: Int, code: String, name: String): LinkMsg = connecting.withLock { connectAt(host, port, code, name) }
+    suspend fun connect(host: String, port: Int, code: String): LinkMsg {
+        stopTrying()
+        return connecting.withLock { paired(opened { link.connect(host, port, code, phoneName()) }, host, null, code, null) }
+    }
 
-    private suspend fun connectFound(tv: FoundTv, code: String): LinkMsg = paired(link.connect(tv, code, phoneName()), tv.name, code)
+    /** Opens a link; given up half way, it is closed again, never left open with nobody knowing. */
+    private suspend fun opened(how: suspend () -> LinkMsg): LinkMsg =
+        try { how() } catch (e: CancellationException) { link.close(); throw e }
 
-    private suspend fun connectAt(host: String, port: Int, code: String, name: String): LinkMsg = paired(link.connect(host, port, code, phoneName()), name, code)
-
-    private fun paired(w: LinkMsg, name: String, code: String): LinkMsg {
-        val tvName = w["name"] ?: name
-        prefs.edit().putString(PREF_NAME, tvName).putString(PREF_CODE, code).putString(PREF_HOST, link.lastHost).putInt(PREF_PORT, link.lastPort)
-            .putBoolean(PREF_EQ_ON, w["eq"] == "1").putString(PREF_KIND, w["kind"] ?: Msg.KIND_TV).apply()
-        wanted = true
+    private fun paired(w: LinkMsg, name: String, service: String?, code: String, expected: Companion?): LinkMsg {
+        val tvName = w["name"]?.takeIf { it.isNotBlank() } ?: expected?.name ?: name
+        val pc = w["kind"] == Msg.KIND_PC
+        val match = expected?.let { companionMatch(it, tvName, pc, _known.value) }
+        if (match == CompanionMatch.OTHER) { link.close(); error("Another device answered.") }
+        val was = find(tvName) ?: expected
+        // renamed on the TV or PC: its home theatres follow
+        if (match == CompanionMatch.RENAMED) runCatching {
+            TheatreTests.list(app.filesDir).filter { it.owner.equals(expected.name, true) }.forEach { TheatreTests.save(app.filesDir, it.forDevice(tvName)) }
+        }
+        store(withCompanion(
+            _known.value,
+            (was ?: Companion(tvName)).copy(
+                name = tvName, code = code, pc = pc, host = link.lastHost, port = link.lastPort,
+                service = service ?: was?.service.takeIf { match != CompanionMatch.RENAMED }, eqOn = w["eq"] == "1",
+            ),
+            expected?.name,
+        ))
+        wanted = tvName
+        stayOff = false
         retry?.cancel(); _reconnecting.value = false
         _welcome.value = tvName to w
         AutoTuneWidgets.update(app)
         return w
     }
 
+    /** How a try to reach a remembered one ended. */
+    enum class Reach { OK, NOT_FOUND, DENIED, UNKNOWN }
+
     /**
-     * Connected to the remembered TV or PC, connecting first when needed: at its last address, else by its name on the
-     * Wi-Fi (its address may have changed). False when there is none or it does not answer.
+     * Connects to the remembered [name], and to no other: at its last address, else by its name on the Wi-Fi (its address
+     * may have changed). A link to another one is closed for it.
      */
-    suspend fun ensure(): Boolean = connecting.withLock {
-        // another caller may have connected while this one waited
-        if (open) return@withLock true
-        val name = prefs.getString(PREF_NAME, null) ?: return@withLock false
-        val code = prefs.getString(PREF_CODE, null) ?: return@withLock false
-        val host = prefs.getString(PREF_HOST, null)
-        if (host != null && runCatching { connectAt(host, prefs.getInt(PREF_PORT, dev.autotune.link.LINK_PORT), code, name) }.isSuccess) return@withLock true
+    suspend fun reach(name: String): Reach = connecting.withLock {
+        val c = find(name) ?: return@withLock Reach.UNKNOWN
+        if (open) {
+            if (c.isNamed(_welcome.value?.first)) return@withLock Reach.OK
+            // the other one's drop must not bring it back
+            wanted = null
+        }
+        if (c.code.isEmpty()) return@withLock Reach.DENIED
+        if (c.host != null) try {
+            paired(opened { link.connect(c.host, c.port.takeIf { it > 0 } ?: dev.autotune.link.LINK_PORT, c.code, phoneName()) }, c.name, null, c.code, c)
+            return@withLock Reach.OK
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: DeniedException) {
+            // another device may have the address now: do not send it this code again
+            update(c.name) { it.copy(host = null) }
+        } catch (_: Exception) {
+        }
         // not there any more: look for it by name for a few seconds
         link.discover()
-        val tv = withTimeoutOrNull(6_000) { link.found.first { l -> l.any { it.name == name } } }?.firstOrNull { it.name == name } ?: return@withLock false
-        runCatching { connectFound(tv, code) }.isSuccess
+        try {
+            val tv = withTimeoutOrNull(6_000) { link.found.first { l -> l.any { c.isFoundAs(it.name) } } }?.firstOrNull { c.isFoundAs(it.name) } ?: return@withLock Reach.NOT_FOUND
+            paired(opened { link.connect(tv, c.code, phoneName()) }, tv.name, tv.name, c.code, c)
+            Reach.OK
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: DeniedException) {
+            // sending the same code again only uses up its guesses: it is asked for once
+            update(c.name) { it.copy(code = "") }
+            Reach.DENIED
+        } catch (_: Exception) {
+            Reach.NOT_FOUND
+        } finally { link.stopDiscovery() }
     }
 
-    /** The remembered one is a TV ([Msg.KIND_TV]) or a PC; a TV until the first pairing says otherwise. */
-    fun rememberedKind(ctx: Context): String =
-        ctx.getSharedPreferences("autotune_prefs", Context.MODE_PRIVATE).getString(PREF_KIND, null) ?: Msg.KIND_TV
-
-    private fun retryLater() {
+    private fun retryLater(name: String) {
         if (retry?.isActive == true) return
         retry = scope.launch {
             _reconnecting.value = true
             val start = System.currentTimeMillis()
             var attempt = 0
             try {
-                while (wanted && !open) {
+                while (wanted == name && !open) {
                     val wait = reconnectDelayMs(attempt, System.currentTimeMillis() - start) ?: break
                     delay(wait)
-                    if (ensure()) break
-                    attempt++
+                    if (wanted != name) break
+                    when (reach(name)) {
+                        Reach.NOT_FOUND -> attempt++
+                        Reach.DENIED -> { wanted = null; _notice.tryEmit(codeChanged(name)) }
+                        else -> break
+                    }
                 }
             } finally { _reconnecting.value = false }
         }
     }
 
-    /** Disconnect: closes the link and stops trying again. The TV or PC stays remembered for the widget. */
-    fun disconnect() {
-        wanted = false
+    fun codeChanged(name: String) = "$name has a new code: enter the one on its screen."
+
+    /** Stops whatever is being tried, by itself or for the page. */
+    fun stopTrying() {
+        wanted = null
         retry?.cancel()
         _reconnecting.value = false
+        if (::link.isInitialized) link.abort()
+    }
+
+    /** Closes the link to make way for another TV or PC. */
+    fun release() {
+        stopTrying()
         if (::link.isInitialized) link.close()
         _welcome.value = null
+    }
+
+    /** Disconnect: closes the link and stops trying again. The TV or PC stays remembered for the widget. */
+    fun disconnect() {
+        release()
+        stayOff = true
         AutoTuneWidgets.update(app)
     }
 
-    const val PREF_NAME = "companionName"
-    const val PREF_CODE = "companionCode"
-    const val PREF_HOST = "companionHost"
-    const val PREF_PORT = "companionPort"
-    const val PREF_KIND = "companionKind"
-    /** The TV's or PC's EQ is on (its last report), the home theatre's EQ and speakers last sent, and the flavour. */
-    const val PREF_EQ_ON = "companionEqOn"
-    const val PREF_BASE = "companionBase"
-    const val PREF_SPEAKERS = "companionSpeakers"
+    private const val PREF_ALL = "companions"
+    /** The flavour, the same on every TV and PC. */
     const val PREF_FLAVOUR = "companionFlavour"
 }

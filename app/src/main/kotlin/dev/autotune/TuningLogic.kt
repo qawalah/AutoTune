@@ -288,7 +288,7 @@ fun phoneEqReachWarning(output: String?, carMode: Boolean, knownBypass: Set<Stri
     output != null && output in knownBypass ->
         "An EQ check found the phone's EQ does not reach $output. The EQ step starts with your equipment."
     carMode || output?.contains("Android Auto", ignoreCase = true) == true ->
-        "Android Auto can take the sound past the phone's EQ. If the first run comes out like the stock, the EQ check will tell."
+        "Android Auto: the EQ goes on each music app by itself. If the first run comes out like the stock, the EQ check will tell."
     else -> null
 }
 
@@ -762,7 +762,7 @@ fun judgeEqCheck(freqs: DoubleArray, offDb: DoubleArray, onDb: DoubleArray, expe
         )
         else -> EqCheck(
             k, res, 2,
-            "The EQ is not reaching the speakers: the sound hardly changed when it was switched on. Android Auto (wireless or cable) and some car systems take the sound past the phone's own EQ. Play over plain Bluetooth, or set the bands on the head unit.",
+            "The EQ is not reaching the speakers: the sound hardly changed when it was switched on. Some car systems take the sound past the phone's own EQ. Play over plain Bluetooth, or set the bands on the head unit.",
         )
     }
 }
@@ -1413,6 +1413,22 @@ fun mutedInk(ink: Long, grounds: List<Long>): Long {
         val m = mixArgb(ink, grounds.first(), t)
         if (minContrast(m, grounds) >= 4.5) return m
         t -= 0.05
+    }
+    return ink
+}
+
+/**
+ * A status colour (good, warn, bad) that reads as small text on [grounds] (3.0): [c] itself, else darkened (or
+ * lightened, whichever reaches it first) only as far as 4.5:1 needs, so green stays green; [ink] when neither does. Before, a light page kept the dark page's pale red (about 2:1).
+ */
+fun readableStatus(c: Long, ink: Long, grounds: List<Long>): Long {
+    var t = 0.0
+    while (t < 1.0) {
+        for (end in listOf(0xFF000000L, 0xFFFFFFFFL)) {
+            val m = mixArgb(c, end, t)
+            if (minContrast(m, grounds) >= 4.5) return m
+        }
+        t += 0.05
     }
     return ink
 }
@@ -2106,7 +2122,23 @@ fun countdownLeft(startMs: Long, nowMs: Long, seconds: Int = NEXT_SPOT_SECONDS):
     (seconds - ((nowMs - startMs).coerceAtLeast(0) / 1000).toInt()).coerceAtLeast(0)
 
 /** Set up's line about the mic spots in Simple, said before measuring (2.32): "3 mic spots: move the mic between them". */
-fun spotsLine(spots: Int): String? = if (spots <= 1) null else "$spots mic spots · each starts by itself"
+fun spotsLine(spots: Int, byItself: Boolean = true): String? = when {
+    spots <= 1 -> null
+    byItself -> "$spots mic spots · each starts by itself"
+    else -> "$spots mic spots"
+}
+
+/** What a good stock reading needs, in one line where it is started (3.0: it was only in an info bubble). */
+fun stockNeeds(e: Equipment): String = when (e) {
+    Equipment.CAR -> "engine off · car EQ flat · mic at your head"
+    Equipment.PC -> "sound effects off · mic at your head"
+    Equipment.HOME -> "sound modes off · quiet room · mic at your seat"
+    Equipment.OTHER -> "speaker EQ flat · quiet room · mic at your seat"
+}
+
+/** The measuring screen's standing line on a route another device plays: what to do until the beeps, then keep still. */
+fun otherDeviceLine(heard: Boolean, device: String): String =
+    if (heard) "Keep still and quiet while the sweep plays." else "Play the file on $device now."
 
 /** The measuring screen's line between spots, said once: "spot 1 of 3 done". */
 fun spotDoneText(spot: Int, spots: Int): String = "spot $spot of $spots done"
@@ -2260,12 +2292,157 @@ fun theatreAfterDelete(rest: List<TheatreEntry>, owner: String?): TheatreEntry? 
 fun clearsCompanionEq(deletedId: String, deletedOwner: String?, baseTestId: String?, rememberedName: String?, hasBase: Boolean): Boolean =
     hasBase && (if (!baseTestId.isNullOrBlank()) baseTestId == deletedId else deletedOwner != null && deletedOwner.equals(rememberedName, true))
 
-/**
- * Tune › Home theatre or PC › Yes (2.36): the home theatre to open instead of making a new one, the newest of the
- * remembered device when it is the kind picked ([pickedPc]); null makes a new one.
- */
-fun theatreFromTune(all: List<TheatreEntry>, remembered: String?, rememberedPc: Boolean, pickedPc: Boolean): TheatreEntry? =
-    if (remembered == null || rememberedPc != pickedPc) null else all.firstOrNull { it.owner.equals(remembered, true) }
-
 /** Connected, the EQ key, the flavour, Refine and the runs show once the home theatre has an EQ (2.36). */
 fun theatreShowsEq(hasEqRun: Boolean, eqOn: Boolean): Boolean = hasEqRun || eqOn
+
+// ---- the TVs and PCs this phone knows (3.0): one entry each, so choosing one never looks for, or plays to, another
+
+/**
+ * A TV or PC paired once. [service]: its name on the Wi-Fi when that differs. [pc]: null when not known (paired before
+ * 3.0). [base], [speakers], [baseTest]: the EQ last sent to it, for the widget; never sent to another one.
+ */
+data class Companion(
+    val name: String,
+    val code: String = "",
+    val pc: Boolean? = null,
+    val host: String? = null,
+    val port: Int = 0,
+    val service: String? = null,
+    val eqOn: Boolean = false,
+    val base: String? = null,
+    val speakers: String? = null,
+    val baseTest: String? = null,
+) {
+    fun isNamed(n: String?): Boolean = n != null && name.equals(n, ignoreCase = true)
+    /** Whether the name found on the Wi-Fi is this one. */
+    fun isFoundAs(n: String): Boolean = n.equals(service ?: name, true) || n.equals(name, true)
+}
+
+private const val COMPANIONS_HEAD = "companions 1"
+
+/** One line per companion, the last paired first: key=value fields, each value URL-encoded. */
+fun companionsText(all: List<Companion>): String = (listOf(COMPANIONS_HEAD) + all.map { c ->
+    listOf(
+        "name" to c.name, "code" to c.code, "pc" to c.pc?.let { if (it) "1" else "0" }, "host" to c.host, "port" to c.port.toString(),
+        "service" to c.service, "eq" to if (c.eqOn) "1" else "0", "base" to c.base, "speakers" to c.speakers, "test" to c.baseTest,
+    ).filter { it.second != null }.joinToString("&") { (k, v) -> k + "=" + java.net.URLEncoder.encode(v, "UTF-8") }
+}).joinToString("\n")
+
+fun companionsFrom(text: String?): List<Companion> = text.orEmpty().lines().drop(1).mapNotNull { l ->
+    val m = l.split('&').mapNotNull { f ->
+        val i = f.indexOf('=')
+        if (i <= 0) null else runCatching { f.substring(0, i) to java.net.URLDecoder.decode(f.substring(i + 1), "UTF-8") }.getOrNull()
+    }.toMap()
+    val name = m["name"]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+    Companion(name, m["code"].orEmpty(), m["pc"]?.let { it == "1" }, m["host"], m["port"]?.toIntOrNull() ?: 0, m["service"], m["eq"] == "1", m["base"], m["speakers"], m["test"])
+}
+
+/**
+ * The companions of a phone that remembered only one ([last], from its old settings) and the codes of the others
+ * ([codes], by name or by address: an address names no device, so those are left out).
+ */
+fun migrateCompanions(last: Companion?, codes: Map<String, String>): List<Companion> {
+    val address = Regex("""[0-9.]+|.*:.*""")
+    val rest = codes.filterKeys { it.isNotBlank() && !address.matches(it) && last?.isNamed(it) != true }.toSortedMap()
+        .map { (n, c) -> Companion(n, c) }.distinctBy { it.name.lowercase() }
+    return listOfNotNull(last) + rest
+}
+
+/** [c] paired just now: first in the list, in place of the entry it had ([was]: its name before, when it was renamed). */
+fun withCompanion(all: List<Companion>, c: Companion, was: String? = null): List<Companion> =
+    listOf(c) + all.filter { !it.isNamed(c.name) && !it.isNamed(was) }
+
+/**
+ * The TV or PC to look for: the one the opened home theatre belongs to ([owner]); else, when Set up picked a kind, the
+ * last paired of that kind and never the other kind; else the last paired. Null: nothing to connect to by itself.
+ */
+fun companionTarget(all: List<Companion>, owner: String? = null, wantPc: Boolean? = null): Companion? = when {
+    owner != null -> all.firstOrNull { it.isNamed(owner) }
+    wantPc != null -> all.firstOrNull { it.pc == wantPc }
+    else -> all.firstOrNull()
+}
+
+/** What answered instead of [expected]: itself, itself under a new name, or another device at its old address. */
+enum class CompanionMatch { SAME, RENAMED, OTHER }
+
+fun companionMatch(expected: Companion, name: String, pc: Boolean, all: List<Companion>): CompanionMatch = when {
+    expected.pc != null && expected.pc != pc -> CompanionMatch.OTHER
+    expected.isNamed(name) -> CompanionMatch.SAME
+    all.any { it.isNamed(name) } -> CompanionMatch.OTHER
+    else -> CompanionMatch.RENAMED
+}
+
+/** The devices found on the Wi-Fi to offer while [wantPc] is wanted: those known to be the other kind are left out. */
+fun foundToOffer(found: List<String>, known: List<Companion>, wantPc: Boolean?): List<String> =
+    if (wantPc == null) found else found.filter { f -> known.firstOrNull { it.isFoundAs(f) }?.pc?.let { it == wantPc } ?: true }
+
+/** The one chosen on the Connect page: the user's pick, else the one looked for, else the first offered. */
+fun foundChoice(offered: List<String>, target: Companion?, pick: String?): String? =
+    pick?.takeIf { it in offered } ?: offered.firstOrNull { target?.isFoundAs(it) == true } ?: offered.firstOrNull()
+
+/** The new home theatre Set up asked for is made only on the kind of device it was asked for. */
+fun takesPending(pendingPc: Boolean?, connectedPc: Boolean): Boolean = pendingPc == null || pendingPc == connectedPc
+
+/** A graph in words, for a screen reader (3.0): the curves drawn and where the last one is furthest from the target. */
+fun chartSpoken(curves: List<Pair<String, DoubleArray>>, target: DoubleArray?, freqs: DoubleArray): String {
+    val (name, last) = curves.lastOrNull() ?: return "Graph, no curve shown"
+    val shown = "Graph: " + curves.joinToString(", ") { it.first }
+    val i = target?.let { t -> freqs.indices.filter { freqs[it] in 40.0..16000.0 && it < last.size && it < t.size }.maxByOrNull { kotlin.math.abs(last[it] - t[it]) } } ?: return shown
+    val d = last[i] - target[i]
+    val f = if (freqs[i] >= 1000) String.format(java.util.Locale.US, "%.1f kHz", freqs[i] / 1000) else String.format(java.util.Locale.US, "%.0f Hz", freqs[i])
+    return "$shown. $name is furthest from the target at $f, " + String.format(java.util.Locale.US, "%.0f dB ", kotlin.math.abs(d)) + if (d >= 0) "above" else "below"
+}
+
+// ---------------------------------------------------------------- 3.0: runs, picks and spots
+
+/** Mic spots per reading for a reopened test: what it was measured with, else 3 in a car and 1 in a room. */
+fun spotsFor(saved: Int, car: Boolean): Int = saved.takeIf { it in listOf(1, 3, 5) } ?: if (car) 3 else 1
+
+/** The next run's number: one after the highest used, so a deleted run never leaves two with the same name. */
+fun nextRunNumber(labels: List<String>): Int =
+    maxOf(labels.drop(1).mapNotNull { Regex("^Run (\\d+)").find(it)?.groupValues?.get(1)?.toIntOrNull() }.maxOrNull() ?: 0, 0) + 1
+
+/** Where run [index] is after run [removed] was deleted; null when it is the deleted one. */
+fun indexAfterRunDelete(index: Int, removed: Int): Int? = when { index == removed -> null; index > removed -> index - 1; else -> index }
+
+/** The EQ in use ([pick]) after run [removed] of [testId] was deleted; null when it was that run's own EQ. */
+fun pickAfterRunDelete(pick: String, testId: String, removed: Int): String? {
+    val p = pick.split(':')
+    if (p[0] != "run" || p.getOrNull(1) != testId) return pick
+    val i = p.getOrNull(2)?.toIntOrNull() ?: return pick
+    return indexAfterRunDelete(i, removed)?.let { "run:$testId:$it" }
+}
+
+/** Entering Refine: an EQ of this same test that is in use gives way to the new suggestion; one picked elsewhere stays. */
+fun refineTakesSuggestion(pick: String, testId: String, keptProfile: String?): Boolean =
+    pick.isEmpty() || pick.startsWith("run:$testId:") || (keptProfile != null && pick == "profile:$keptProfile")
+
+/** True when the EQ in use is the finished tune: its run, or the EQ kept from it. */
+fun playsTuned(pick: String, testId: String?, runIdx: Int, profileId: String?): Boolean =
+    testId != null && (pick == "run:$testId:$runIdx" || (profileId != null && pick == "profile:$profileId"))
+
+// ---------------------------------------------------------------- 3.0: Android Auto
+
+/**
+ * The audio sessions the EQ sits on: the phone's output mix (0), or, while Android Auto takes the music past that mix,
+ * the players' own [sessions]. Never both: music that reached both would get the EQ twice.
+ */
+fun eqTargets(projecting: Boolean, sessions: Set<Int>): Set<Int> =
+    sessions.filter { it > 0 }.toSet().takeIf { projecting && it.isNotEmpty() } ?: setOf(0)
+
+/** The media sessions in Android's own list of players (`dumpsys audio`), without this app's ([ownUid]). */
+fun playingSessions(lines: Sequence<String>, ownUid: Int): Set<Int> = lines.mapNotNull { l ->
+    if ("AudioPlaybackConfiguration" !in l || "usage=USAGE_MEDIA" !in l) return@mapNotNull null
+    if (!Regex("state:(started|paused)").containsMatchIn(l)) return@mapNotNull null
+    val uid = Regex("u/pid:(\\d+)/").find(l)?.groupValues?.get(1)?.toIntOrNull()
+    if (uid == ownUid) return@mapNotNull null
+    Regex("sessionId:(\\d+)").find(l)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+}.toSet()
+
+/** The EQ tab's one line while Android Auto is connected and the EQ is on. */
+fun androidAutoLine(connected: Boolean, players: Int, names: List<String>): String? = when {
+    !connected -> null
+    players == 0 -> "Android Auto: close and reopen the music app"
+    names.isEmpty() -> "Android Auto: EQ on the music"
+    else -> "Android Auto: EQ on ${names.joinToString(", ")}"
+}

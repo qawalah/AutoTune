@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.autotune.Companion
 import dev.autotune.Diag
 import dev.autotune.audio.MeasurementRunner
 import dev.autotune.audio.UsbMic
@@ -55,6 +56,11 @@ data class LevelState(val speaker: Speaker, val ref: Double?, val change: Double
 data class TheatreUi(
     val found: List<String> = emptyList(),
     val connecting: Boolean = false,
+    /** The TVs and PCs paired with this phone, the last paired first. */
+    val known: List<Companion> = emptyList(),
+    /** The one looked for by name, and the kind wanted ([wantPc]: PC, TV or either), while nothing is connected (3.0). */
+    val want: String? = null,
+    val wantPc: Boolean? = null,
     /** The paired TV's or PC's name, while connected. */
     val tv: String? = null,
     /** What answered: [Msg.KIND_TV] or [Msg.KIND_PC] (AutoTune on Windows). */
@@ -70,8 +76,6 @@ data class TheatreUi(
     val latest: TheatreSession? = null,
     val report: TheatreReport? = null,
     val hasStock: Boolean = false,
-    /** The code last used, per TV name, so a TV is paired once. */
-    val codes: Map<String, String> = emptyMap(),
     val needsMic: Boolean = false,
     /** It plays the three tests of 2.16 (levels, distances, EQ); older ones test speaker by speaker. */
     val threeTests: Boolean = false,
@@ -143,13 +147,19 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
     private val target: Target get() = _ui.value.target
     /** A new home theatre to start once connected (from Tune › Set up), named this ("" = after the TV or PC). */
     private var pendingNew: String? = null
+    /** The kind of device it was asked for: never made on the other. */
+    private var pendingPc: Boolean? = null
+    private var connectJob: Job? = null
+    /** This page is looking on the Wi-Fi. */
+    private var looking = false
+    /** Cancel was pressed: finding the TV or PC does not connect by itself. */
+    private var held = false
 
     init {
         CompanionLink.init(ctx)
         stock = TheatreStore.load(dir, "stock")
         val latest = TheatreStore.load(dir, "latest")
-        val codes = prefs.all.filterKeys { it.startsWith("tvCode_") }.mapNotNull { (k, v) -> (v as? String)?.let { k.removePrefix("tvCode_") to it } }.toMap()
-        _ui.update { it.copy(latest = latest, layout = latest?.layout ?: Layout.L51, hasStock = stock != null, codes = codes) }
+        _ui.update { it.copy(latest = latest, layout = latest?.layout ?: Layout.L51, hasStock = stock != null) }
         latest?.let(::judge)
         // the named tests: 2.13-2.15 results become the first one's runs
         runCatching { TheatreTests.migrate(ctx.filesDir) }
@@ -158,7 +168,17 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
         val open = all.firstOrNull { it.id == pick } ?: all.firstOrNull()
         _ui.update { it.copy(tests = all.map { t -> t.id to t.name }, entries = all.map(::entry), seats = prefs.getInt("theatreSeats", 1)) }
         open?.let { openTest(it) }
-        viewModelScope.launch { link.found.collect { f -> _ui.update { it.copy(found = f.map { t -> t.name }) } } }
+        viewModelScope.launch {
+            link.found.collect { f ->
+                _ui.update { it.copy(found = f.map { t -> t.name }) }
+                // the one looked for has just been opened: connect without another press
+                val u = _ui.value
+                val c = CompanionLink.find(u.want)
+                if (looking && !held && !u.connecting && !CompanionLink.open && c != null && c.code.isNotEmpty() && f.any { c.isFoundAs(it.name) }) connectTo(c)
+            }
+        }
+        viewModelScope.launch { CompanionLink.known.collect { k -> _ui.update { it.copy(known = k) } } }
+        viewModelScope.launch { CompanionLink.notice.collect { n -> _ui.update { it.copy(error = n) } } }
         viewModelScope.launch {
             link.open.collect { open ->
                 if (!open) {
@@ -175,21 +195,61 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(flavour = dev.autotune.Flavour.of(prefs.getString(CompanionLink.PREF_FLAVOUR, null))) }
     }
 
-    /** The page opened: look for TVs and PCs, and connect again to the remembered one when nothing is paired. */
-    fun start() {
-        link.discover()
-        if (!CompanionLink.open && !_ui.value.connecting && CompanionLink.rememberedName(ctx) != null) viewModelScope.launch {
-            _ui.update { it.copy(connecting = true) }
-            CompanionLink.ensure()
-            _ui.update { it.copy(connecting = false) }
+    /**
+     * The page opened: look for TVs and PCs. [auto]: nothing in particular was asked for, so connect again to the last
+     * paired one; otherwise [selectTest], [fromTune] or [openDevice] says which.
+     */
+    fun start(auto: Boolean) {
+        if (!looking) { looking = true; link.discover() }
+        held = false
+        // the widget may have changed it
+        _ui.update { it.copy(flavour = dev.autotune.Flavour.of(prefs.getString(CompanionLink.PREF_FLAVOUR, null))) }
+        if (!auto || CompanionLink.open) return
+        val c = dev.autotune.companionTarget(CompanionLink.known.value)
+        _ui.update { it.copy(want = c?.name, wantPc = null) }
+        if (CompanionLink.stayOff) held = true else c?.let(::connectTo)
+    }
+
+    /** The page closed: the search ends, and a connection not made yet is given up. */
+    fun pause() {
+        if (looking) { looking = false; link.stopDiscovery() }
+        if (_ui.value.connecting) giveUp()
+    }
+
+    /** Connects to [c], a remembered one, and to no other. */
+    private fun connectTo(c: Companion) {
+        if (c.code.isEmpty()) return
+        connecting {
+            if (CompanionLink.reach(c.name) == CompanionLink.Reach.DENIED) _ui.update { it.copy(error = CompanionLink.codeChanged(c.name)) }
         }
     }
 
-    fun pause() { link.stopDiscovery() }
+    /** Runs [how] as the one connection being made; the one before gives way. "Connecting" always ends with it. */
+    private fun connecting(how: suspend () -> Unit) {
+        connectJob?.cancel()
+        _ui.update { it.copy(connecting = true, error = null) }
+        lateinit var me: Job
+        me = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try { how() } finally { if (connectJob === me) _ui.update { it.copy(connecting = false) } }
+        }
+        connectJob = me
+        me.start()
+    }
 
-    fun connect(index: Int, code: String) {
-        val tv = link.found.value.getOrNull(index) ?: return
-        doConnect(tv.name, code) { CompanionLink.connect(tv, code) }
+    private fun giveUp() {
+        connectJob?.cancel()
+        connectJob = null
+        CompanionLink.stopTrying()
+        _ui.update { it.copy(connecting = false) }
+    }
+
+    /** Cancel: stops connecting, and does not start again by itself. */
+    fun cancelConnect() { held = true; giveUp() }
+
+    /** Another device is chosen on the page while one is being connected: that one gives way. */
+    fun connect(name: String, code: String) {
+        val tv = link.found.value.firstOrNull { it.name == name } ?: return
+        doConnect { CompanionLink.connect(tv, code) }
     }
 
     /** By its address: "192.168.1.20", or "192.168.1.20:47811" when the TV or PC shows a port (2.31). */
@@ -198,24 +258,41 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(error = "Type the address as it shows it, like 192.168.1.20 or 192.168.1.20:47811.") }
             return
         }
-        doConnect(host, code) { CompanionLink.connect(host, port, code, host) }
+        doConnect { CompanionLink.connect(host, port, code) }
     }
 
     /** Pairs; what follows a pairing is [onWelcome], which [CompanionLink.welcome] calls. */
-    private fun doConnect(name: String, code: String, how: suspend () -> LinkMsg) {
-        if (_ui.value.connecting) return
-        _ui.update { it.copy(connecting = true, error = null) }
-        viewModelScope.launch {
-            try {
-                val w = how()
-                val tvName = w["name"] ?: name
-                prefs.edit().putString("tvCode_$tvName", code).putString("tvCode_$name", code).apply()
-                _ui.update { it.copy(codes = it.codes + (tvName to code) + (name to code)) }
-            } catch (e: Exception) {
-                _ui.update { it.copy(connecting = false, error = e.message ?: "Could not connect.") }
-            }
+    private fun doConnect(how: suspend () -> LinkMsg) = connecting {
+        try { how() } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            _ui.update { it.copy(error = e.message ?: "Could not connect.") }
         }
     }
+
+    /** Looks for [name] only; a link to another TV or PC is closed for it. */
+    private fun lookFor(name: String?, pc: Boolean?) {
+        held = false
+        if (_ui.value.tv != null || CompanionLink.open) CompanionLink.release()
+        val c = CompanionLink.find(name)
+        _ui.update { it.copy(tv = null, want = name, wantPc = pc ?: c?.pc, error = null) }
+        if (c != null) connectTo(c) else giveUp()
+    }
+
+    /** A TV's or PC's row on Tests: that one, connected or not. */
+    fun openDevice(name: String) {
+        if (_ui.value.busy || name.equals(_ui.value.tv, true)) return
+        dropPending()
+        TheatreTests.forDevice(TheatreTests.list(ctx.filesDir), name)?.let(::openTest)
+        lookFor(name, null)
+    }
+
+    /** Forgets the TV or PC looked for: the page then finds a new one. */
+    fun forget(name: String) {
+        giveUp()
+        CompanionLink.forget(name)
+        _ui.update { it.copy(want = null, error = null) }
+    }
+
+    private fun dropPending() { pendingNew = null; pendingPc = null; _ui.update { it.copy(startingNew = false) } }
 
     /**
      * A TV or PC paired, first or again: take its state; open a new home theatre when Tune's Set up asked for one,
@@ -225,24 +302,23 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
         val method = PlayMethod.of(w["method"]) ?: PlayMethod.STEREO
         _ui.update {
             val layout = if (it.layout in method.layouts) it.layout else method.layouts.first()
-            it.copy(connecting = false, tv = tvName, kind = w["kind"] ?: Msg.KIND_TV, method = method, output = w["out"], tvEqOn = w["eq"] == "1", layout = layout,
+            it.copy(connecting = false, tv = tvName, want = tvName, wantPc = null, kind = w["kind"] ?: Msg.KIND_TV, method = method, output = w["out"], tvEqOn = w["eq"] == "1", layout = layout,
                 threeTests = w["caps"].orEmpty().split(',').containsAll(listOf("noise", "distances", "eqtest")),
                 // a test the drop ended still says so after the link is back by itself; the next test clears it
-                pretend = w["pretend"] == "1", real = w["real"], error = it.error?.takeIf { e -> e == linkLostError })
+                pretend = w["pretend"] == "1", real = w["real"], error = it.error?.takeIf { e -> e == linkLostError && tvName.equals(linkLostTo, true) })
         }
-        val fresh = pendingNew
-        pendingNew = null
-        _ui.update { it.copy(startingNew = false) }
+        val fresh = pendingNew?.takeIf { dev.autotune.takesPending(pendingPc, w["kind"] == Msg.KIND_PC) }
+        dropPending()
         if (_ui.value.threeTests) when {
             fresh != null -> newTest(fresh.ifBlank { tvName })
-            _ui.value.test?.owner != tvName -> openTestFor(tvName)
+            !_ui.value.test?.owner.equals(tvName, true) -> openTestFor(tvName)
         }
         if (_ui.value.threeTests) sendResult(_ui.value.focus) else _ui.value.report?.let(::show)
         Diag.log(ctx, "theatre_connected", mapOf("method" to method.name, "output" to w["out"], "kind" to (w["kind"] ?: Msg.KIND_TV)))
     }
 
     /** Disconnect: closes the link and stops it reconnecting by itself (the widget or this page can still). */
-    fun disconnect() { stop(); CompanionLink.disconnect() }
+    fun disconnect() { stop(); held = true; CompanionLink.disconnect() }
 
     fun setLayout(l: Layout) {
         if (_ui.value.busy) return
@@ -258,6 +334,7 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
     private var lastEqError: String? = null
     /** The message a drop mid-test left, kept when the link comes back by itself. */
     private var linkLostError: String? = null
+    private var linkLostTo: String? = null
     /** When the TV said the clip that is being recorded has ended (0 = not yet). */
     @Volatile private var doneAt = 0L
 
@@ -533,9 +610,9 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
      * Tune › Set up › Connect (2.24): a new home theatre named [name] ("" = after the TV or PC), never the last one
      * measured, which may be another system. Started at once when connected, else as soon as it connects.
      */
-    fun startNew(name: String) {
+    private fun startNew(name: String, pc: Boolean) {
         if (_ui.value.tv != null && _ui.value.threeTests) newTest(name.ifBlank { _ui.value.tv.orEmpty() })
-        else { pendingNew = name; _ui.update { it.copy(startingNew = true) } }
+        else { pendingNew = name; pendingPc = pc; _ui.update { it.copy(startingNew = true) } }
     }
 
     /** Refine: the target the open home theatre's EQ is fitted to. The EQ in use on the TV or PC follows. */
@@ -605,32 +682,32 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(tests = all.map { r -> r.id to r.name }, entries = all.map(::entry)) }
     }
 
-    /** Opens a home theatre; while a TV or PC is connected, only one of its own (2.36: never another device's results). */
+    /** Opens a home theatre and connects to the TV or PC it belongs to, never to another (3.0). */
     fun selectTest(id: String) {
         if (_ui.value.busy) return
         val t = TheatreTests.load(ctx.filesDir, id) ?: return
-        if (!dev.autotune.theatreMayOpen(t.owner, _ui.value.tv)) return
+        dropPending()
         openTest(t)
+        if (t.owner != null && (_ui.value.tv == null || !dev.autotune.theatreMayOpen(t.owner, _ui.value.tv))) lookFor(t.owner, null)
     }
 
     /**
-     * Tune › Home theatre or PC speakers › Yes (2.36): the remembered device's home theatre when there is one of the kind
-     * picked, else a new one named [name] ([startNew]). A new one is otherwise made from the list's own New.
+     * Tune › Home theatre or PC speakers › Yes: the last TV or PC of the kind picked, with its home theatre, else a new
+     * one named [name] ([startNew]) on the device connected next. One of the other kind is never looked for (3.0).
      */
     fun fromTune(name: String, pickedPc: Boolean) {
-        val remembered = _ui.value.tv ?: CompanionLink.rememberedName(ctx)
-        val kindPc = if (_ui.value.tv != null) _ui.value.kind == Msg.KIND_PC else CompanionLink.rememberedKind(ctx) == Msg.KIND_PC
-        val mine = dev.autotune.theatreFromTune(TheatreTests.list(ctx.filesDir).map(::entry), remembered, kindPc, pickedPc)
-        if (mine == null) { startNew(name); return }
-        pendingNew = null
-        _ui.update { it.copy(startingNew = false) }
-        selectTest(mine.id)
+        if (_ui.value.busy) return
+        val on = _ui.value.tv?.takeIf { (_ui.value.kind == Msg.KIND_PC) == pickedPc }
+        val device = on ?: dev.autotune.companionTarget(CompanionLink.known.value, wantPc = pickedPc)?.name
+        if (on == null) lookFor(device, pickedPc)
+        val mine = device?.let { TheatreTests.forDevice(TheatreTests.list(ctx.filesDir), it) }
+        if (mine == null) startNew(name, pickedPc) else { dropPending(); openTest(mine) }
     }
 
     /** A new home theatre, empty, named [name]; it becomes the open one. */
     fun newTest(name: String) {
         if (_ui.value.busy) return
-        val t = TheatreTest(TheatreTests.newId(), name.trim().ifEmpty { "Home theatre" }, System.currentTimeMillis(), emptyList(), _ui.value.tv)
+        val t = TheatreTest(TheatreTests.newId(), name.trim().ifEmpty { "Home theatre" }, System.currentTimeMillis(), emptyList(), _ui.value.tv ?: _ui.value.want)
         TheatreTests.save(ctx.filesDir, t)
         refreshList()
         openTest(t)
@@ -652,11 +729,10 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.busy) return
         TheatreTests.delete(ctx.filesDir, t.id)
         val owner = t.owner
-        val clears = dev.autotune.clearsCompanionEq(
-            t.id, owner, prefs.getString(PREF_BASE_TEST, null), CompanionLink.rememberedName(ctx), prefs.getString(CompanionLink.PREF_BASE, null) != null,
-        )
+        val cleared = CompanionLink.known.value.filter { dev.autotune.clearsCompanionEq(t.id, owner, it.baseTest, it.name, it.base != null) }
+        val clears = cleared.isNotEmpty()
         if (clears) {
-            prefs.edit().remove(CompanionLink.PREF_BASE).remove(CompanionLink.PREF_SPEAKERS).remove(PREF_BASE_TEST).apply()
+            cleared.forEach { c -> CompanionLink.update(c.name) { it.copy(base = null, speakers = null, baseTest = null) } }
             if (_ui.value.tv != null && (owner == null || owner.equals(_ui.value.tv, true)) && _ui.value.tvEqOn) tvEqOff()
             dev.autotune.audio.AutoTuneWidgets.update(ctx)
         }
@@ -828,6 +904,7 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
         val device = _ui.value.device
         val err = "The connection to the $device was lost. Test again once it is back."
         linkLostError = err
+        linkLostTo = _ui.value.tv
         _ui.update {
             it.copy(busy = false, playing = null, allPlaying = false, status = null, level = null, seat = null, waitingSeat = false, error = err)
         }
@@ -895,10 +972,10 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
             // the flavour plays on top; the plain EQ is kept for the widget, which adds the flavour itself
             val chain = dev.autotune.companionChain(eq, u0.flavour)
             sendEq(Msg.eq(u0.layout.speakers.associateWith { chain }))
-            prefs.edit().putString(CompanionLink.PREF_BASE, dev.autotune.filtersText(eq))
-                .putString(CompanionLink.PREF_SPEAKERS, u0.layout.speakers.joinToString(",") { it.code })
-                // whose EQ it is, so deleting that home theatre clears it (2.36)
-                .putString(PREF_BASE_TEST, u0.test?.id.orEmpty()).apply()
+            // kept with the device it went to, for the widget; and whose EQ it is, so deleting that home theatre clears it
+            (u0.tv ?: u0.test?.owner)?.let { n ->
+                CompanionLink.update(n) { it.copy(base = dev.autotune.filtersText(eq), speakers = u0.layout.speakers.joinToString(",") { s -> s.code }, baseTest = u0.test?.id) }
+            }
             Diag.log(ctx, "theatre_eq_sent", mapOf("speakers" to u0.layout.speakers.size, "preampDb" to chain.preampDb, "one" to true, "flavour" to u0.flavour.name))
             return
         }
@@ -918,8 +995,9 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun sendEq(m: LinkMsg) {
         if (link.send(m)) return
+        val to = _ui.value.tv ?: _ui.value.test?.owner
         viewModelScope.launch {
-            if (CompanionLink.ensure() && link.send(m)) return@launch
+            if (to != null && CompanionLink.reach(to) == CompanionLink.Reach.OK && link.send(m)) return@launch
             val err = "The ${_ui.value.device} is not connected: the EQ was not sent."
             lastEqError = err
             _ui.update { it.copy(error = err) }
@@ -937,13 +1015,10 @@ class TheatreViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         // the link stays: it belongs to the app (CompanionLink), so leaving the page does not drop the TV or PC
-        link.stopDiscovery()
+        if (looking) { looking = false; link.stopDiscovery() }
         super.onCleared()
     }
 }
-
-/** The home theatre whose EQ [CompanionLink.PREF_BASE] holds (2.36). */
-private const val PREF_BASE_TEST = "companionBaseTest"
 
 /** A home theatre's target by name (Home theatre when the name is unknown), with the taste on top. */
 fun theatreTarget(name: String, bassDb: Double, trebleDb: Double): Target =

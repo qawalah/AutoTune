@@ -88,6 +88,8 @@ class LinkServerTest {
         val b = Phone(port)
         b.send(Msg.hello("4821", "second"))
         assertEquals(Msg.WELCOME, b.read()!!.type)
+        // the first is told goodbye, then its line closes (3.0)
+        assertEquals(Msg.BYE, a.read()!!.type)
         assertNull(runCatching { a.read() }.getOrNull())
         assertTrue(server.send(Msg.eqState(true)))
         assertEquals("1", b.read()!!["on"])
@@ -230,5 +232,15 @@ class LinkServerTest {
         assertEquals("192.168.1.20", addressText("192.168.1.20", LINK_PORT))
         assertEquals("192.168.1.20:47811", addressText("192.168.1.20", 47811))
         assertEquals(30_000, silenceTimeoutMs(PING_SECONDS))
+    }
+
+    @Test
+    fun aPhoneThatIsReplacedIsToldSo() {
+        val a = Phone(port); a.send(Msg.hello("4821", "first")); a.read()
+        val b = Phone(port); b.send(Msg.hello("4821", "second")); assertEquals(Msg.WELCOME, b.read()!!.type)
+        // so it does not reconnect and throw the second one off
+        assertEquals(Msg.BYE, a.read()!!.type)
+        assertNull(a.read())
+        assertTrue(server.paired)
     }
 }

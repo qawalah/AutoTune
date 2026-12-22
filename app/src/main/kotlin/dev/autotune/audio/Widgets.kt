@@ -81,14 +81,15 @@ object AutoTuneWidgets {
     private fun companion(ctx: Context): RemoteViews {
         val p = ProfileController.prefs(ctx)
         val v = RemoteViews(ctx.packageName, R.layout.widget_companion)
-        val name = p.getString(dev.autotune.theatre.CompanionLink.PREF_NAME, null)
+        val c = dev.autotune.theatre.CompanionLink.last(ctx)
+        val name = c?.name
         val connected = dev.autotune.theatre.CompanionLink.open
         v.setTextViewText(R.id.chip_cmp_title, name ?: "TV or PC")
         // a TV answers only while AutoTune is open on it: say so where the state is
-        val tv = dev.autotune.theatre.CompanionLink.rememberedKind(ctx) != dev.autotune.link.Msg.KIND_PC
+        val tv = c?.pc != true
         v.setTextViewText(R.id.chip_cmp_state, if (name == null) "Connect" else if (connected) "Connected" else if (tv) "Open AutoTune on the TV" else "Not connected")
         v.setOnClickPendingIntent(R.id.chip_cmp, openApp(ctx, "theatre"))
-        val eqOn = p.getBoolean(dev.autotune.theatre.CompanionLink.PREF_EQ_ON, false)
+        val eqOn = c?.eqOn == true
         chip(v, R.id.chip_cmp_eq, R.id.chip_cmp_eq_title, R.id.chip_cmp_eq_state, eqOn, if (eqOn) "On" else "Off")
         v.setOnClickPendingIntent(R.id.chip_cmp_eq, act(ctx, dev.autotune.theatre.CompanionActions.ACTION_EQ, 20))
         val f = dev.autotune.Flavour.of(p.getString(dev.autotune.theatre.CompanionLink.PREF_FLAVOUR, null))

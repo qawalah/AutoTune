@@ -86,13 +86,15 @@ fun SettingsTab(s: UiState, ai: dev.autotune.AiUi, vm: TuneViewModel, pick: Pick
 
         if (isAdvanced()) Group("Defaults for new tests", info = "What the Set up step starts with. You can still change each one there, and the target and taste later on any result.") {
             val targets = dev.autotune.dsp.Target.ALL
-            val tIdx = targets.indexOfFirst { it.name == s.defTarget }.let { if (it < 0) 0 else it }
+            // unset is its own entry: Set up then follows the equipment (3.0: it showed "Car")
+            val tIdx = targets.indexOfFirst { it.name == s.defTarget } + 1
             val spots = listOf(0, 1, 3, 5)
             val gates = listOf(0, 80, 200, 400, 600)
             fun set(t: String? = s.defTarget, b: Double = s.defBassDb, tr: Double = s.defTrebleDb, sp: Int = s.defSpots, g: Int = s.defGateMs) = vm.setDefaults(t, b, tr, sp, g)
             DropSelect(
-                targets.map { it.name }, tIdx, { set(t = targets[it].name) }, label = "Target curve",
-                icons = targets.map { kindIcon(dev.autotune.targetKind(it)) }, details = targets.map { targetDetail(it) },
+                listOf("By equipment") + targets.map { it.name }, tIdx, { set(t = targets.getOrNull(it - 1)?.name) }, label = "Target curve",
+                icons = listOf(Ic.TUNE) + targets.map { kindIcon(dev.autotune.targetKind(it)) },
+                details = listOf("Harman-style in a car, the room curve elsewhere") + targets.map { targetDetail(it) },
             )
             DropSelect(BASS_STEPS.map(::db), BASS_STEPS.indexOf(s.defBassDb).let { if (it < 0) 1 else it }, { set(b = BASS_STEPS[it]) }, label = "Bass to taste", icon = Ic.BASS)
             DropSelect(TREBLE_STEPS.map(::db), TREBLE_STEPS.indexOf(s.defTrebleDb).let { if (it < 0) 3 else it }, { set(tr = TREBLE_STEPS[it]) }, label = "Treble to taste", icon = Ic.TREBLE)
@@ -111,7 +113,7 @@ fun SettingsTab(s: UiState, ai: dev.autotune.AiUi, vm: TuneViewModel, pick: Pick
                 "• Range: about -30 to +15 dB per band. Not a real limit.\n" +
                 "• Bands: Android's effect works on fixed bands. 31 bands (1/3 octave) is the default; 61 bands (1/6 octave) follows narrow cuts more closely but asks more of the phone. The suggestion is fitted to what the bands can do.\n" +
                 "• Headroom: digital audio cannot go above full scale, so boosts need a preamp. Choose how on the EQ tab.\n" +
-                "• Reach: the EQ works on what this phone plays. Android Auto (wireless or cable), some apps with their own audio path and some car systems can take the sound past it; the EQ check tells you.\n" +
+                "• Reach: the EQ works on what this phone plays. on Android Auto it goes on each music app by itself (see the EQ tab). Some apps with their own audio path and some car systems can still take the sound past it; the EQ check tells you.\n" +
                 "• Samsung: apps cannot switch Samsung's own Equalizer, Adapt Sound or Dolby Atmos. Turn those off so they do not stack.",
         ) {
             DropSelect(
@@ -128,12 +130,20 @@ fun SettingsTab(s: UiState, ai: dev.autotune.AiUi, vm: TuneViewModel, pick: Pick
 
         // Send is in both modes, so a Simple user with a problem can send it; Advanced adds the rest (2.32)
         Group("Diagnostics", info = "A record of every measurement (levels, the EQ in effect, how it was applied, warnings), every EQ change and every failure, plus the last recordings. Send it when something sounds wrong, so the cause can be found. It stays on this phone until you share it.") {
+            var askClear by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
             if (isAdvanced()) SwitchRow("Keep the last 12 recordings", s.keepRecordings, vm::setKeepRecordings)
             Actions {
                 if (isAdvanced()) TextAction("Save diagnostics", vm::saveDiagnostics, icon = Ic.SAVE)
                 TextAction("Send diagnostics", vm::shareDiagnostics, icon = Ic.DIAG)
-                if (isAdvanced()) TextAction("Clear", vm::clearDiagnostics, danger = true, icon = Ic.TRASH)
+                if (isAdvanced()) TextAction("Clear", { askClear = true }, danger = true, icon = Ic.TRASH)
             }
+            if (askClear) androidx.compose.material3.AlertDialog(
+                onDismissRequest = { askClear = false },
+                title = { Text("Clear the diagnostics?") },
+                text = { Text("The record of measurements and the last recordings are deleted. Your tests and EQs stay.") },
+                confirmButton = { DialogKey("Clear", { askClear = false; vm.clearDiagnostics() }, danger = true) },
+                dismissButton = { DialogKey("Keep", { askClear = false }) },
+            )
             s.diagSaved?.let { Muted(it) }
         }
 

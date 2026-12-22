@@ -40,7 +40,7 @@ import dev.autotune.Equipment
  * exception to "choices are drop-downs": it is the first thing Tune asks, and the drawings say it at a glance.
  */
 @Composable
-fun EquipmentTiles(selected: Equipment, onPick: (Equipment) -> Unit, enabled: Boolean = true) {
+fun EquipmentTiles(selected: Equipment?, onPick: (Equipment) -> Unit, enabled: Boolean = true) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Equipment.entries.chunked(2).forEach { row ->
             // the four keys one height, the two-line name's (2.32)

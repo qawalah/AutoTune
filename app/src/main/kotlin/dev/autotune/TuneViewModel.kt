@@ -187,6 +187,8 @@ data class MeasureView(
     /** The phone plays the sweep (its timing is known); otherwise another device plays it. */
     val phoneRoute: Boolean,
     val result: String? = null,
+    /** The EQ check, not a reading: Try again repeats the check (3.0: it added a run). */
+    val eqCheck: Boolean = false,
 )
 
 /** What kind of system a test tunes; picks its icon. */
@@ -592,6 +594,12 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         MeasurementRunner.appContext = app.applicationContext
+        dev.autotune.audio.CarAudio.start(app)
+        // "the EQ doesn't arrive" verdicts from before the EQ could follow Android Auto (3.0): checked again when asked
+        if (!prefs.getBoolean("bypassCleared3", false)) {
+            prefs.edit().putBoolean("bypassCleared3", true).remove("eqBypassOutputs").apply()
+            state.update { it.copy(eqBypassOutputs = emptySet()) }
+        }
         loadCalibration()
         TestStore.migrateLegacy(app, Target.ALL.map { it.name })
         refreshTests()
@@ -600,7 +608,10 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         restoreOpen()
         loadSliderLayer()?.let { l -> state.update { it.copy(sliderLayer = l) } }
         val savedPick = prefs.getString("eqPick", null)
-        loadMyEq()?.let { mine -> setEdit(mine, savedPick ?: "own") } ?: rebuildActive()
+        loadMyEq()?.let { mine -> setEdit(mine, savedPick ?: "own") } ?: run {
+            current?.takeIf { it.runs.isNotEmpty() }?.let { setPick("suggest:${it.id}") }
+            rebuildActive()
+        }
     }
 
     private var lastRecordingSeconds = 0
@@ -771,7 +782,9 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
             out += EqChoice("profile:${p.id}", "Saved EQs", TargetKind.HAND, p.name, savedEqLine(profileDb(p), fmtDate(p.created), p.filters.size), note = countText(p.filters.size, "band"),
                 name = p.name, sub = savedEqLine(profileDb(p), fmtDate(p.created), p.filters.size))
         }
-        if (s.editFilters != null && s.eqPick == "own") out += EqChoice("own", "Made here", TargetKind.HAND, "Your own bands", "Edited on the EQ tab · ${s.editFilters.size} bands", note = "${s.editFilters.size} bands")
+        // kept while another EQ is in use, so picking one never loses them (3.0)
+        val own = if (s.eqPick == "own") s.editFilters else ownBands()
+        if (!own.isNullOrEmpty()) out += EqChoice("own", "Made here", TargetKind.HAND, "Your own bands", "Edited on the EQ tab · ${own.size} bands", note = countText(own.size, "band"))
         state.update { it.copy(eqChoices = out) }
     }
 
@@ -792,6 +805,12 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
                 setEdit(r.eq, key)
             }
             "profile" -> { selectProfile(p.getOrNull(1) ?: return); return }
+            "own" -> {
+                if (state.value.eqPick == "own") return
+                val mine = ownBands() ?: return
+                clearSliders()
+                setEdit(mine, "own")
+            }
             "ai" -> {
                 val c = aiChainFor(p.getOrNull(1)) ?: return
                 clearSliders()
@@ -814,19 +833,17 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         val src = Source.entries.getOrNull(t.sourceIdx)?.title ?: "?"
         return TestSummary(
             t.id, t.name, target, targetKind(Target.ALL.getOrNull(t.targetIdx)), src, t.runs.size,
-            t.runs.firstOrNull()?.rmsDb, t.runs.lastOrNull()?.rmsDb,
+            t.runs.firstOrNull()?.rmsDb,
+            // the kept run's reading, as on the Tune screen; the latest until one is kept (3.0)
+            keptEqOf(state.value.profiles, t.id)?.let { profileDb(it) } ?: t.runs.lastOrNull()?.rmsDb,
             fmtDate(t.runs.lastOrNull()?.whenMillis ?: t.created),
             equipmentOf(t.equipment, targetKind(Target.ALL.getOrNull(t.targetIdx))),
         )
     }
 
-    private fun uniqueName(base: String): String {
-        val taken = savedTests.map { it.name.lowercase() }.toSet()
-        if (base.lowercase() !in taken) return base
-        var n = 2
-        while ("$base ($n)".lowercase() in taken) n++
-        return "$base ($n)"
-    }
+    /** [except] is the test being renamed: its own name is not taken ("Car" to "car" gave "car (2)" before 3.0). */
+    private fun uniqueName(base: String, except: String? = null): String =
+        numberedName(base, savedTests.filter { it.id != except }.map { it.name }.toSet())
 
     /** Starts a clean test. Nothing from any earlier test is carried over (results, EQ, runs). */
     fun newTest() {
@@ -907,6 +924,13 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     fun openTest(id: String): Int {
         val t = savedTests.firstOrNull { it.id == id } ?: return 0
         stopRta(); stopClip()
+        // the last test's suggestion was playing: it stays the EQ in use, opening another test never changes the sound (3.0)
+        val before = current
+        val st0 = state.value
+        val followed = st0.editFilters == null
+        if (before != null && before.id != id && followed && st0.systemEqOn) {
+            st0.suggestedChain?.filters?.takeIf { it.isNotEmpty() }?.let { setEdit(it, "suggest:${before.id}") }
+        }
         current = t
         val idx = t.targetIdx.coerceIn(0, Target.ALL.size - 1)
         state.update {
@@ -922,8 +946,12 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
                 runNote = "", log = emptyList(), status = null, warnings = emptyList(),
                 testNotes = t.notes, positionsDone = 0, lr = null, sub = null, subDone = emptySet(),
                 lastWarnings = emptyList(), repeatNext = false, tuneStep = TuneStep.HOME,
+                positions = spotsFor(t.spots, targetKind(Target.ALL[idx]) == TargetKind.CAR),
+                // another test's place for Continue is not this one's (3.0: a finished test showed Continue)
+                resumeStep = it.resumeStep.takeIf { _ -> resumeTestId == t.id },
             )
         }
+        if (state.value.editFilters == null && t.runs.isNotEmpty()) setPick("suggest:${t.id}")
         resetChecks()
         refreshView()
         rememberOpen()
@@ -934,7 +962,7 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         val t = savedTests.firstOrNull { it.id == id } ?: return
         val nm = name.trim()
         if (nm.isBlank() || nm == t.name) return
-        val updated = t.copy(name = uniqueName(nm))
+        val updated = t.copy(name = uniqueName(nm, id))
         TestStore.save(getApplication(), updated)
         if (current?.id == id) {
             current = updated
@@ -1229,11 +1257,12 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 micName = d?.productName?.toString() ?: "Phone microphone", phoneMic = d == null,
                 outputs = list.map { o -> o.id to o.name }, outputChoice = choice, outputName = used?.let { o -> Outputs.nameOf(o) },
-                carMode = dev.autotune.audio.LoudEq.carMode(ctx), btRoute = btRouteOf(used),
+                carMode = dev.autotune.audio.LoudEq.carMode(ctx) || dev.autotune.audio.CarAudio.live.value.connected, btRoute = btRouteOf(used),
                 setupMemory = used?.let { o -> SetupMemory.fromText(prefs.getString("setup_" + Outputs.nameOf(o), null)) },
                 outputToMic = Outputs.isTheMic(used, d),
                 outputBluetooth = isBluetooth(used), outputPhoneSpeaker = isPhoneSpeaker(used),
-                audioCaptured = sys?.type == android.media.AudioDeviceInfo.TYPE_REMOTE_SUBMIX,
+                // Android Auto takes the sound the same way a screen recorder does; that one is meant to
+                audioCaptured = sys?.type == android.media.AudioDeviceInfo.TYPE_REMOTE_SUBMIX && !dev.autotune.audio.CarAudio.live.value.connected,
                 micAlsoOutput = Outputs.micIsAlsoOutput(list, d),
             )
         }
@@ -1284,7 +1313,7 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         if (d == null) return
         if (d.type == android.media.AudioDeviceInfo.TYPE_REMOTE_SUBMIX) {
             // a screen recorder or cast app is capturing the sound; the real output is not reported
-            state.update { it.copy(audioCaptured = true) }
+            state.update { it.copy(audioCaptured = !dev.autotune.audio.CarAudio.live.value.connected) }
             return
         }
         val toMic = Outputs.isTheMic(d, UsbMic.find(getApplication()))
@@ -1410,7 +1439,7 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     /** The stock run: one measurement (or the average of several mic positions) with no EQ, then the recommendation. */
     fun stockRun() = run {
         requireReady()
-        if (state.value.systemEqOn) setSystemEq(false) // the stock run must be measured with no EQ
+        if (state.value.systemEqOn) { eqPaused = true; setSystemEq(false) } // the stock run must be measured with no EQ
         val s0 = state.value
         openMeasureView("Stock reading", s0.source)
         val m = acquire(s0.source, s0.gateMs, s0.channel) ?: return@run
@@ -1870,10 +1899,11 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
             device = cur?.device?.ifBlank { null } ?: newDevice.ifBlank { null } ?: state.value.outputName?.takeIf { source == Source.PHONE }.orEmpty(),
             equipment = cur?.equipment?.ifBlank { null } ?: state.value.equipment.name,
             resonances = res.map { doubleArrayOf(it.freqHz, it.prominenceDb, it.q, it.t60Ms ?: Double.NaN, if (it.t60IsLowerBound) 1.0 else 0.0) },
-            notes = state.value.testNotes,
+            notes = state.value.testNotes, spots = state.value.positions,
             bassDb = cur?.bassDb ?: newTaste?.first ?: state.value.defBassDb, trebleDb = cur?.trebleDb ?: newTaste?.second ?: state.value.defTrebleDb,
         )
         withContext(Dispatchers.IO) { TestStore.save(ctx, t) }
+        beforeNew = null; eqPaused = false
         current = t
         refreshTests()
         state.update { it.copy(currentTestId = t.id, testName = t.name, selectedRuns = setOf(0)) }
@@ -1956,7 +1986,8 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         // a repeat measures the previous run's EQ again; otherwise the EQ on screen
         if (viaSystemEq) SystemEq.apply(EqChain.withSafePreamp(if (repeat) prev.eq else shown.filters))
         val systemBands = if (viaSystemEq) SystemEq.applied.ifEmpty { shown.filters } else null
-        openMeasureView(if (repeat) "Run ${cur.runs.size} (repeat)" else "Run ${cur.runs.size}", src)
+        val number = nextRunNumber(cur.runs.map { it.label })
+        openMeasureView(if (repeat) "Run $number (repeat)" else "Run $number", src)
         val m = acquire(src, cur.gateMs, st.channel, appChain) ?: return@run
         val rms = EqFitter.score(m.magDb, m.grid, target).first
         val idx = cur.runs.size
@@ -1982,7 +2013,7 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         val follow = eqFollow(cur.runs[0].magDb, m.magDb, applied, m.grid)
         val floor = maxOf(cur.boostFloorHz, follow?.deafBelowHz ?: 0.0)
         val cfg = (if (viaSystemEq) SYSTEM_EQ_FIT else FitConfig()).copy(boostMinHz = floor)
-        val label = if (repeat) "Run $idx (repeat)" else "Run $idx"
+        val label = if (repeat) "Run $number (repeat)" else "Run $number"
         val loop = withContext(Dispatchers.Default) {
             EqFitter.fitFromStock(cur.runs[0].magDb, applied, m.magDb, m.grid, target, cfg)
         }
@@ -2012,8 +2043,8 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
                 "note" to next.note, "warnings" to warns,
             ),
         )
-        // a new suggestion exists: show it, not a profile or slider changes from before
-        resetToSuggestion()
+        // what was measured is what plays; the new suggestion is only put in use by Refine (3.0)
+        useRun(updated, idx)
         state.update { it.copy(selectedRuns = it.selectedRuns + idx, runNote = "") }
         refreshView()
         val line = "$label: %.2f dB RMS".format(rms) + (next.note?.let { " - $it" } ?: "")
@@ -2055,6 +2086,39 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         if (st.tuneStep != TuneStep.STOCK && st.tuneStep != TuneStep.VERIFY) return
         restartSpots()
         tuneGo(returnAfterMeasuring(st.measureFrom, current?.runs?.size ?: 0))
+        putBack()
+    }
+
+    /** The open test and the EQ in use as they were when Set up started a new test; null once its reading is saved. */
+    private var beforeNew: UiState? = null
+
+    /** A stock reading switched the EQ off; it comes back on when the reading is stopped. */
+    private var eqPaused = false
+
+    /** A new test stopped before its first reading leaves no trace: the test open before, its finished tune and the EQ are back (3.0). */
+    private fun putBack() {
+        val b = beforeNew
+        beforeNew = null
+        if (b != null) {
+            val step = state.value.tuneStep
+            if (b.currentTestId != null && savedTests.any { it.id == b.currentTestId }) openTest(b.currentTestId) else newTest()
+            state.update {
+                it.copy(
+                    tuneStep = step, resumeStep = b.resumeStep, selectedRuns = b.selectedRuns, sliderLayer = b.sliderLayer, editFilters = b.editFilters,
+                    activeProfileId = b.activeProfileId, applyWay = b.applyWay, tunedTestId = b.tunedTestId, tunedRuns = b.tunedRuns,
+                    tunedRunIdx = b.tunedRunIdx, tunedProfileId = b.tunedProfileId, positions = b.positions,
+                )
+            }
+            saveSliderLayer(b.sliderLayer)
+            saveMyEq(b.editFilters)
+            setPick(b.eqPick)
+            refreshView()
+            rebuildActive()
+            buildEqChart()
+            rememberOpen()
+        }
+        if (eqPaused && !state.value.systemEqOn) setSystemEq(true)
+        eqPaused = false
     }
 
     /** No microphone access: ask for it instead of starting, and stay where we are. */
@@ -2084,6 +2148,7 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         val gate = current?.gateMs ?: state.value.gateMs
         val ch = state.value.channel
         openMeasureView("EQ check 1 of 2: EQ off", Source.PHONE)
+        state.update { it.copy(measureView = it.measureView?.copy(eqCheck = true)) }
         try {
             SystemEq.off()
             val off = measureOnce(Source.PHONE, gate, ch)
@@ -2130,7 +2195,11 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     fun doCheck(a: CheckAction) {
         when (a) {
             CheckAction.REMEASURE_STOCK -> tuneMeasureStock()
-            CheckAction.MORE_SPOTS -> { setPositions(3); refreshView() }
+            CheckAction.MORE_SPOTS -> {
+                setPositions(3)
+                current?.let { t -> val u = t.copy(spots = 3); current = u; TestStore.save(ctx(), u); refreshTests() }
+                refreshView()
+            }
             CheckAction.REPEAT -> tuneRepeat()
             CheckAction.EQ_CHECK -> eqCheck()
             CheckAction.NONE -> Unit
@@ -2212,7 +2281,9 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     /** Back inside the workflow: the previous screen (see [previousStep]); leaving keeps the place like Exit. */
     fun tuneBack() {
         val to = previousStep(state.value.tuneStep, current?.runs?.size ?: 0)
-        if (to == TuneStep.HOME) tuneExit() else tuneGo(to)
+        if (to == TuneStep.HOME) { tuneExit(); return }
+        if (to == TuneStep.APPLY) offerSuggestion()
+        tuneGo(to)
     }
 
     /** The big Tune button: a fresh start straight into Set up; Continue is beside it. */
@@ -2229,6 +2300,9 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
 
     fun keepSetupDraft(d: SetupDraft) { setupDraft = d }
 
+    /** Set up left the screen: still its step means another tab is open, and its answers wait. */
+    fun leaveSetup(d: SetupDraft) { if (state.value.tuneStep == TuneStep.SETUP && setupDraft == null) setupDraft = d }
+
     /** The kept answers, once: Set up starts from them when it comes back. */
     fun takeSetupDraft(): SetupDraft? = setupDraft.also { setupDraft = null }
 
@@ -2236,7 +2310,9 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     fun tuneContinue() {
         val t = current
         if (t == null) { tuneGo(TuneStep.SETUP); return }
-        tuneGo(resumeAt(state.value.resumeStep.takeIf { resumeTestId == t.id }, t.runs.size))
+        val to = resumeAt(state.value.resumeStep.takeIf { resumeTestId == t.id }, t.runs.size)
+        if (to == TuneStep.APPLY) offerSuggestion()
+        tuneGo(to)
     }
 
     private var resumeTestId: String? = null
@@ -2245,6 +2321,7 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     fun tuneExit() {
         val st = state.value.tuneStep
         val t = current
+        if (st == TuneStep.APPLY) dropSuggestion()
         if (t != null && st in RESUMABLE) { resumeTestId = t.id; state.update { it.copy(resumeStep = st) } }
         tuneGo(TuneStep.HOME)
         rememberOpen()
@@ -2257,8 +2334,10 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     fun tuneSetup(name: String, targetIdx: Int, source: Source, positions: Int, gateMs: Int?, equipment: Equipment, equipName: String = "") {
         if (micMissing { tuneSetup(name, targetIdx, source, positions, gateMs, equipment, equipName) }) return
         setupDraft = null
+        // stopped before its first reading, everything comes back as it is now (3.0)
+        beforeNew = state.value
         // the stock reference is measured with no EQ at all: AutoTune EQ off, the new test's suggestion in use
-        if (state.value.systemEqOn) setSystemEq(false)
+        if (state.value.systemEqOn) { eqPaused = true; setSystemEq(false) }
         // a new test takes the taste set in Settings › Defaults for new tests (owner, 2026-11-11: the defaults did not
         // take effect because the last test's taste on this output won); the test's own taste is changed on its results
         newTaste = null
@@ -2286,6 +2365,14 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         if (installed) ed.putBoolean("companion_${e.name}", true)
         ed.apply()
         state.update { it.copy(lastEquipment = e, companionInstalled = if (installed) it.companionInstalled + e else it.companionInstalled) }
+    }
+
+    /** The TV or PC really answered: the next Set up doesn't ask whether AutoTune is on it (3.0: it was remembered on "Yes"). */
+    fun companionSeen(pc: Boolean) {
+        val e = if (pc) Equipment.PC else Equipment.HOME
+        if (e in state.value.companionInstalled) return
+        prefs.edit().putBoolean("companion_${e.name}", true).apply()
+        state.update { it.copy(companionInstalled = it.companionInstalled + e) }
     }
 
     /** "Not installed" picked on Set up: the next Set up starts there too. */
@@ -2343,6 +2430,7 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     /** From the result, when the phone's EQ does not reach the speakers: set the EQ on the user's equipment instead. */
     fun tuneOnEquipment() {
         appliedOnEquipment()
+        offerSuggestion()
         tuneGo(TuneStep.APPLY)
     }
 
@@ -2469,19 +2557,8 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         state.update { it.copy(repeatNext = true, status = null) }
     }
 
-    /** Throws away the latest run (not the stock run), for a reading that went wrong. The suggestion is rebuilt from the run before. */
-    fun discardLastRun() {
-        val t = current ?: return
-        if (t.runs.size < 2) return
-        val updated = t.copy(runs = t.runs.dropLast(1))
-        TestStore.save(getApplication(), updated)
-        current = updated
-        refreshTests()
-        Diag.log(ctx(), "run_discarded", mapOf("test" to t.name, "run" to t.runs.last().label))
-        state.update { it.copy(selectedRuns = it.selectedRuns.filter { i -> i < updated.runs.size }.toSet() + updated.runs.lastIndex, lastWarnings = emptyList()) }
-        refreshView()
-        state.update { it.copy(status = "Run discarded.") }
-    }
+    /** Throws away the latest run (not the stock run), for a reading that went wrong. */
+    fun discardLastRun() { current?.let { deleteRun(it.runs.lastIndex) } }
 
     /**
      * Deletes one run of the open test (any but the stock reading). Later runs keep their order; the suggestion and
@@ -2496,8 +2573,25 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         current = updated
         refreshTests()
         Diag.log(ctx(), "run_deleted", mapOf("test" to t.name, "run" to label))
-        state.update { it.copy(selectedRuns = selectionAfterDelete(it.selectedRuns, index, updated.runs.size), lastWarnings = emptyList()) }
+        state.update {
+            it.copy(
+                selectedRuns = selectionAfterDelete(it.selectedRuns, index, updated.runs.size), lastWarnings = emptyList(),
+                // the finished tune follows its run; deleting that run ends it (the kept EQ stays) (3.0)
+            ).let { s ->
+                if (s.tunedTestId != t.id) s else indexAfterRunDelete(s.tunedRunIdx, index)
+                    ?.let { i -> s.copy(tunedRunIdx = i, tunedRuns = s.tunedRuns - 1) } ?: s.copy(tunedTestId = null, tunedRuns = 0, tunedRunIdx = -1)
+            }
+        }
         refreshView()
+        // the EQ in use is tied to a run by its place in the list
+        val pick = pickAfterRunDelete(state.value.eqPick, t.id, index)
+        val kept = keptEqOf(state.value.profiles, t.id)
+        when {
+            pick != null -> { setPick(pick); rebuildActive() }
+            kept != null -> selectProfile(kept.id)
+            else -> useRun(updated, updated.runs.indices.minByOrNull { if (updated.runs[it].eq.isEmpty()) 999.0 else updated.runs[it].rmsDb } ?: 0)
+        }
+        rememberOpen()
         state.update { it.copy(status = "$label deleted.") }
     }
 
@@ -2509,6 +2603,29 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         setPick(current?.id?.let { "suggest:$it" } ?: "")
         rebuildActive()
         buildEqChart()
+    }
+
+    /** Puts run [idx]'s own EQ in use; a run measured with none leaves the test's suggestion. */
+    private fun useRun(t: SavedTest, idx: Int) {
+        val eq = t.runs.getOrNull(idx)?.eq.orEmpty()
+        if (eq.isEmpty()) { resetToSuggestion(); return }
+        clearSliders()
+        setEdit(eq, "run:${t.id}:$idx")
+    }
+
+    /** Refine opens on the test's new suggestion, whichever way it was reached; an EQ picked on the EQ tab stays. */
+    private fun offerSuggestion() {
+        val t = current ?: return
+        if (state.value.editFilters != null && refineTakesSuggestion(state.value.eqPick, t.id, keptEqOf(state.value.profiles, t.id)?.id)) resetToSuggestion()
+    }
+
+    /** Refine left without measuring: the EQ kept or last measured is in use again, never the unmeasured suggestion. */
+    private fun dropSuggestion() {
+        val t = current ?: return
+        val st = state.value
+        if (t.runs.size < 2 || st.editFilters != null || st.sliderLayer.isNotEmpty() || !st.eqPick.startsWith("suggest:")) return
+        val kept = keptEqOf(st.profiles, t.id)
+        if (kept != null) selectProfile(kept.id) else useRun(t, t.runs.indices.last { t.runs[it].eq.isNotEmpty() || it == 0 })
     }
 
     /** EQ tab: use the tuning suggestion of the open test (and stop using a profile). */
@@ -2718,6 +2835,8 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         val rules = ProfileStore.loadRules(ctx())
         state.update { it.copy(profiles = list, rules = rules, activeProfileId = prefs.getString("activeProfile", null)?.takeIf { id -> list.any { p -> p.id == id } }) }
         ProfileController.publishShortcuts(ctx(), list)
+        // a kept EQ decides the figure its test shows on Tests
+        state.update { it.copy(tests = savedTests.map(::summary)) }
         rebuildChoices()
     }
 
@@ -2771,8 +2890,8 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
             testId = if (fromTuning) t!!.id else "",
         )
         storeProfiles(state.value.profiles + p)
-        prefs.edit().putString("activeProfile", p.id).apply()
-        state.update { it.copy(activeProfileId = p.id) }
+        // saving it puts it in use under its new name: the sound stays the same, the EQ tab shows it was saved (3.0)
+        selectProfile(p.id)
     }
 
     private fun runWording(t: SavedTest, focus: Int) =
@@ -2825,7 +2944,7 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearDiagnostics() {
         Diag.clear(ctx())
-        state.update { it.copy(status = "Diagnostics cleared.") }
+        state.update { it.copy(diagSaved = "Diagnostics cleared.") }
     }
 
     /** One zip with the log, the last recordings, the saved tests and a summary of the settings, for the share sheet. */
@@ -2882,6 +3001,14 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
         ProfileStore.saveRules(ctx(), ProfileStore.loadRules(ctx()).filter { it.profileId != id })
         if (prefs.getString("activeProfile", null) == id) prefs.edit().remove("activeProfile").apply()
         refreshProfiles()
+        if (state.value.tunedProfileId == id) state.update { it.copy(tunedProfileId = null) }
+        // it was in use: switched off and gone, as when a test is deleted (3.0: it played on as "Your own bands")
+        if (state.value.eqPick == "profile:$id") {
+            if (state.value.systemEqOn) setSystemEq(false)
+            state.update { it.copy(activeProfileId = null) }
+            clearSliders()
+            setEdit(null)
+        }
     }
 
     fun refreshBluetooth() {
@@ -3108,6 +3235,7 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     /** Puts [list] in use (null = the open test's suggestion); [pick] records where it came from. */
     private fun setEdit(list: List<EqFilter>?, pick: String = "own") {
         saveMyEq(list)
+        if (pick == "own" && !list.isNullOrEmpty()) prefs.edit().putString("ownEq", bandsText(list)).apply()
         flatUndo = null
         state.update { it.copy(editFilters = list, canUndoFlat = false) }
         setPick(if (list == null) current?.id?.let { "suggest:$it" } ?: "" else pick)
@@ -3126,8 +3254,13 @@ class TuneViewModel(app: Application) : AndroidViewModel(app) {
     /** The user's own EQ survives restarts. */
     private fun saveMyEq(list: List<EqFilter>?) {
         if (list == null) prefs.edit().remove("myEq").apply()
-        else prefs.edit().putString("myEq", list.joinToString(";") { "${it.freqHz},${it.gainDb},${it.q}" }).apply()
+        else prefs.edit().putString("myEq", bandsText(list)).apply()
     }
+
+    private fun bandsText(list: List<EqFilter>) = list.joinToString(";") { "${it.freqHz},${it.gainDb},${it.q}" }
+
+    /** The last bands edited by hand, kept beside the EQ in use (3.0). */
+    private fun ownBands(): List<EqFilter>? = parseBands(prefs.getString("ownEq", null))?.takeIf { it.isNotEmpty() }
 
     private fun loadMyEq(): List<EqFilter>? = parseBands(prefs.getString("myEq", null))
 

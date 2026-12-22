@@ -77,7 +77,7 @@ fun TuneTab(
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             when (step) {
                 // Done is the Tune screen showing the finished tune
-                TuneStep.HOME, TuneStep.DONE -> TuneHome(s, vm, pick, go)
+                TuneStep.HOME, TuneStep.DONE -> TuneHome(s, vm, pick, openResults)
                 // five steps: the fresh start is part of Tune itself, and the stock review heads the EQ step
                 TuneStep.FRESH, TuneStep.SETUP -> SetupStep(s, vm, sharer, pick, exit, openCompanion)
                 TuneStep.STOCK_RESULT, TuneStep.APPLY, TuneStep.STOCK, TuneStep.VERIFY -> ApplyStep(s, vm, pick, exit)
@@ -92,7 +92,7 @@ private const val STEPS = 5
 // ------------------------------------------------------------------ home
 
 @Composable
-private fun TuneHome(s: UiState, vm: TuneViewModel, pick: Pickers, go: (Tab) -> Unit) {
+private fun TuneHome(s: UiState, vm: TuneViewModel, pick: Pickers, openResults: () -> Unit) {
     // no header here: the screen starts with the dial (the wordmark, the mode key, the title and the speaker art went)
     // the dial in the middle of the screen: it fills the space above the lines and keys under it
     val screenH = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
@@ -114,7 +114,8 @@ private fun TuneHome(s: UiState, vm: TuneViewModel, pick: Pickers, go: (Tab) -> 
             QuietStatus(if (s.systemEqOn) At.c.signal else At.c.muted, if (s.systemEqOn) "eq on" else "eq off")
         }
     } else Panel(pad = 14.dp) {
-        MicLine(s, pick)
+        // Set up's own key asks for the mic when it is needed (3.0: a second large key under the dial)
+        MicLine(s, pick, allowKey = isAdvanced())
         Row(verticalAlignment = Alignment.CenterVertically) {
             AtIcon(Ic.POWER, if (s.systemEqOn) At.c.signal else At.c.muted, size = 18.dp)
             Text(
@@ -123,7 +124,7 @@ private fun TuneHome(s: UiState, vm: TuneViewModel, pick: Pickers, go: (Tab) -> 
             )
         }
     }
-    TunedPanel(s, vm, pick, go)
+    TunedPanel(s, vm, pick, openResults)
     if (home == dev.autotune.TuneHome.CONTINUE) SecondaryButton("New test", vm::tuneStart, Modifier.fillMaxWidth(), icon = Ic.PLUS, enabled = !s.busy)
     // AutoTune on a TV or a PC is reached through Set up now: Tune › Home theatre or PC speakers › Installed (2.20)
 }
@@ -178,7 +179,7 @@ private fun SetupStep(s: UiState, vm: TuneViewModel, sharer: Sharer, pick: Picke
     // connects to AutoTune on the TV or PC with these answers kept, so Back from the Connect page returns here
     val connectNow = { from: dev.autotune.SetupPage ->
         vm.keepSetupDraft(dev.autotune.SetupDraft(from, equipment, true, name, equipName))
-        vm.rememberEquipment(equipment, true)
+        vm.rememberEquipment(equipment, false)
         openCompanion(dev.autotune.companionTheatreName(equipName, name), equipment)
     }
     val anim = animationsOn()
@@ -207,6 +208,10 @@ private fun SetupStep(s: UiState, vm: TuneViewModel, sharer: Sharer, pick: Picke
     val covered = LocalCovered.current
     androidx.activity.compose.BackHandler(enabled = page != dev.autotune.SetupPage.EQUIPMENT && !s.busy && !covered && s.measureView == null) { back() }
 
+    // another tab opened for a moment: the answers are still here on return (3.0)
+    val answers by androidx.compose.runtime.rememberUpdatedState(dev.autotune.SetupDraft(pageState, equipment, viaCompanion, name, equipName))
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { vm.leaveSetup(answers) } }
+
     StepHeader(0, STEPS, "Set up", exit, onBack = back, names = dev.autotune.STEP_NAMES)
     // one counter only: the step line above says where Set up sits; its screens need no "n of m" of their own (2.31)
     val count: String? = null
@@ -223,7 +228,7 @@ private fun SetupStep(s: UiState, vm: TuneViewModel, sharer: Sharer, pick: Picke
             Panel {
                 CardTitle(pg.title, count)
                 // a key picks and moves on: the next question follows from it
-                EquipmentTiles(equipment, { e ->
+                EquipmentTiles(equipment.takeIf { s.lastEquipment != null || draft != null }, { e ->
                     equipment = e
                     // a TV or PC remembered with AutoTune on it: the question is skipped and Simple connects at once (2.36)
                     val skip = !askCompanion && e.companion != null && e in s.companionInstalled
@@ -305,7 +310,7 @@ private fun SetupStep(s: UiState, vm: TuneViewModel, sharer: Sharer, pick: Picke
                 // the key below asks for the microphone itself and then measures: no second key here (2.32)
                 MicLine(s, pick, allowKey = false)
                 // Simple says how many mic spots before measuring, in one line
-                if (!advanced) dev.autotune.spotsLine(spots[spotsIdx])?.let { Muted(it) }
+                if (!advanced) Muted(dev.autotune.stockNeeds(equipment))
             }
             // spots and window keep sensible defaults and wait in Advanced
             if (advanced) Fold("Measurement options", summary = listOf("1 spot", "3 spots", "5 spots")[spotsIdx] + " · " + listOf("auto window", "80 ms", "200 ms", "400 ms", "600 ms")[gateIdx]) {
@@ -319,7 +324,7 @@ private fun SetupStep(s: UiState, vm: TuneViewModel, sharer: Sharer, pick: Picke
             }
             // the tools for a closer look wait here, in the step they belong to (owner, 2026-11-11), not on the Tune home
             Adv {
-                Fold("Advanced tools", summary = "Mic spots, channel, window, left/right, subwoofer") {
+                Fold("Advanced tools", summary = "Channel, window type, left/right, subwoofer") {
                     Settings(s, vm, s.hasPermission)
                     ExtraChecks(s, vm, s.hasPermission)
                 }
@@ -389,7 +394,12 @@ private fun ApplyStep(s: UiState, vm: TuneViewModel, pick: Pickers, exit: () -> 
     var bandSet by rememberSaveable { mutableIntStateOf(1) }
     // "Suggested EQ" is AutoTune's proposal; anything else picked on the EQ tab is "the EQ currently in use"
     val isSuggestion = s.eqPick.startsWith("suggest:")
-    StepHeader(2, STEPS, "Refine", exit, onBack = vm::tuneBack, names = dev.autotune.STEP_NAMES)
+    // "Set it on the head unit" opened from the list of ways: Back returns to the ways, not out of Refine (3.0)
+    var fromWays by rememberSaveable { mutableStateOf(false) }
+    val toWays = { equipment = false; fromWays = false }
+    val covered = LocalCovered.current
+    androidx.activity.compose.BackHandler(enabled = equipment && fromWays && !s.busy && !covered && s.measureView == null) { toWays() }
+    StepHeader(2, STEPS, "Refine", exit, onBack = { if (equipment && fromWays) toWays() else vm.tuneBack() }, names = dev.autotune.STEP_NAMES)
     // after the stock reading this step opens with its summary: the old stock review, folded in
     val a = s.stock
     var useAnyway by rememberSaveable { mutableStateOf(false) }
@@ -437,14 +447,14 @@ private fun ApplyStep(s: UiState, vm: TuneViewModel, pick: Pickers, exit: () -> 
 
     if (chain != null && chain.filters.isNotEmpty()) {
         // three plain choices; the recommended one is the button
-        Group("How do you want to apply it?", divider = false) {
+        Group(if (s.source == Source.PHONE && !equipment) "Other ways to apply it" else "How do you want to apply it?", divider = false) {
             if (s.source == Source.PHONE && !equipment) {
                 // the three ways in one list, the recommended first and pinned, each with its one-line fact (2.32)
                 val ways = dev.autotune.applyWays(true, false, s.systemEqSuspect)
                 val device = dev.autotune.equipmentDevice(s.equipment)
                 fun run(w: ApplyWay) = when (w) {
                     ApplyWay.AUTOTUNE_EQ -> { pick.notifications(); vm.tuneApply(ApplyWay.AUTOTUNE_EQ) }
-                    ApplyWay.EQUIPMENT -> equipment = true
+                    ApplyWay.EQUIPMENT -> { equipment = true; fromWays = true }
                     else -> vm.tuneApply(w)
                 }
                 fun icon(w: ApplyWay) = when (w) { ApplyWay.AUTOTUNE_EQ -> Ic.POWER; ApplyWay.IN_APP -> Ic.PLAY; else -> Ic.EDIT }
@@ -603,23 +613,24 @@ private fun ResultStep(s: UiState, vm: TuneViewModel, pick: Pickers, openResults
  * next useful step pinned: switch it on with the car it was tuned in, else open the EQ.
  */
 @Composable
-private fun TunedPanel(s: UiState, vm: TuneViewModel, pick: Pickers, go: (Tab) -> Unit) {
+private fun TunedPanel(s: UiState, vm: TuneViewModel, pick: Pickers, openResults: () -> Unit) {
     s.status?.takeIf { it.startsWith("No run had") }?.let { Muted(it) }
     if (!dev.autotune.showsTuned(s.tunedTestId, s.tunedRuns, s.currentTestId, s.runs.size)) return
     val stock = s.runs.firstOrNull() ?: return
     val best = dev.autotune.tunedRunIndex(s.runs.map { it.rmsDb }, s.tunedRunIdx)?.let { s.runs[it] } ?: return
     Panel {
-        CardTitle("Tuned")
+        CardTitle(s.testName.takeIf { it.isNotBlank() }?.let { "$it · tuned" } ?: "Tuned")
         // the score beside the dB where it is already known for that run
         fun score(i: Int) = dev.autotune.knownScore(i, s.selectedRuns.maxOrNull(), s.report?.overall, s.compare?.colorIdx.orEmpty(), s.compare?.scores.orEmpty(), s.stock?.score)
         ReadingCells(listOf(Reading("%.1f".format(best.rmsDb), "dB", "tuned", score = score(best.index)), Reading("%.1f".format(stock.rmsDb), "dB", "stock", score = score(stock.index))))
-        Muted(
-            when {
-                s.systemEqOn -> "AutoTune EQ is on with it."
-                s.source == Source.PHONE && s.applyWay != ApplyWay.EQUIPMENT -> "Saved. Switch on AutoTune EQ to use it."
-                else -> "Saved. Keep these bands on your equipment."
-            },
-        )
+        val onPhone = s.source == Source.PHONE && s.applyWay != ApplyWay.EQUIPMENT
+        when {
+            !onPhone -> "Saved. Keep these bands on your equipment."
+            !dev.autotune.playsTuned(s.eqPick, s.currentTestId, best.index, s.tunedProfileId) -> "Saved. Another EQ is in use."
+            !s.systemEqOn -> "Saved. Switch on AutoTune EQ to use it."
+            else -> null // on and playing: the EQ tab shows it
+        }?.let { Muted(it) }
+        Actions { TextAction("See the results", openResults, icon = Ic.TESTS, opens = true) }
         s.status?.takeIf { it.startsWith("Switches on whenever") }?.let { Muted(it) }
     }
     val playsOnPhone = s.source == Source.PHONE && s.applyWay != ApplyWay.EQUIPMENT
@@ -708,7 +719,7 @@ private fun Bullet(text: String) {
 @Composable
 private fun OutputPicker(s: UiState, vm: TuneViewModel) {
     // one output to play through: a status line, not a drop-down with one entry (2.32)
-    if (s.outputs.size <= 1 && s.outputChoice == null) StatusLine(true, "plays through " + (s.outputName ?: s.outputs.firstOrNull()?.second ?: "the phone").lowercase())
+    if (s.outputs.size <= 1 && s.outputChoice == null) StatusLine(!s.outputPhoneSpeaker, "plays through " + (s.outputName ?: s.outputs.firstOrNull()?.second ?: "the phone").lowercase())
     else OutputDrop(s, vm)
     OutputAlerts(s)
 }
@@ -745,13 +756,6 @@ internal fun LevelResult(s: UiState) {
 
 @Composable
 private fun Settings(s: UiState, vm: TuneViewModel, ready: Boolean) {
-    var confirm by remember { mutableStateOf(false) }
-    DropSelect(
-        listOf("1 spot", "3 spots", "5 spots"), listOf(1, 3, 5).indexOf(s.positions).coerceAtLeast(0), { vm.setPositions(listOf(1, 3, 5)[it]) },
-        enabled = !s.busy && s.positionsDone == 0, label = "Mic spots per reading", icon = Ic.MIC,
-        info = "Several spots around the seat are averaged, so one unlucky dip doesn't steer the EQ.",
-    )
-    if (s.positionsDone > 0) TextAction("Start the spots over", vm::resetPositions, icon = Ic.UNDO)
     if (s.source == Source.PHONE) {
         DropSelect(
             OutChannel.entries.map { it.name.lowercase().replaceFirstChar { c -> c.uppercase() } }, OutChannel.entries.indexOf(s.channel),
@@ -763,20 +767,10 @@ private fun Settings(s: UiState, vm: TuneViewModel, ready: Boolean) {
     val fdwOpts = listOf(0, 15, 8, 5)
     DropSelect(
         fdwOpts.map { if (it == 0) "Fixed window" else "Frequency-dependent, $it cycles" }, fdwOpts.indexOf(s.fdwCycles).coerceAtLeast(0),
-        { vm.setFdw(fdwOpts[it]) }, enabled = !s.busy, label = "Analysis window",
+        { vm.setFdw(fdwOpts[it]) }, enabled = !s.busy, label = "Window type",
         info = if (s.fdwCycles == 0) "Fixed: the first ${s.gateMs} ms after the direct sound, for this test."
         else "Frequency-dependent window as in REW: each frequency is read over ${s.fdwCycles} cycles of its own period, up to one second after the direct sound (the fixed gate does not limit it). The bass gets long windows and the treble short ones, so late reflections count less where they cannot be separated anyway. Applies to the next measurement.",
     )
-    if (s.runs.isNotEmpty()) TextAction("Measure the stock system again", { confirm = true }, enabled = ready && !s.busy, danger = true, icon = Ic.AGAIN)
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("Measure the stock system again?") },
-            text = { Text("It replaces the stock reading and deletes every run after it. AutoTune EQ is switched off first.") },
-            confirmButton = { DialogKey("Measure now", { confirm = false; vm.tuneMeasureStock() }, danger = true) },
-            dismissButton = { DialogKey("Cancel", { confirm = false }) },
-        )
-    }
 }
 
 @Composable

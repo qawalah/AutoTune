@@ -1110,7 +1110,7 @@ fun Group(title: String, info: String? = null, divider: Boolean = true, trailing
         if (inCard && divider) HorizontalDivider(color = At.c.line, modifier = Modifier.padding(bottom = 6.dp))
         Row(Modifier.heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false))
+                Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, fill = false).semantics { heading() })
                 if (info != null) InfoButton(title, info)
             }
             trailing?.invoke()
@@ -2052,12 +2052,16 @@ fun PulsingButton(label: String, sub: String?, icon: Ic, enabled: Boolean, onCli
             Modifier.size(112.dp).pressScale(src)
                 .then(if (c.soft && enabled) Modifier.domeKey(c.signal, elevation = 10.dp) else Modifier.clip(CircleShape).background(if (enabled) c.signal else c.panelHigh))
                 .clickable(interactionSource = src, indication = androidx.compose.material3.ripple(), enabled = enabled, role = Role.Button, onClick = onClick)
-                .semantics { contentDescription = label },
+                .semantics { contentDescription = listOfNotNull(label, sub).joinToString(", ") },
             contentAlignment = Alignment.Center,
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(label, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold), color = if (enabled) c.onSignal else c.muted)
-                if (sub != null) Text(sub, style = MaterialTheme.typography.labelSmall, color = if (enabled) c.onSignal.copy(alpha = 0.8f) else c.muted)
+                // one line each, drawn smaller rather than split at a large text size (3.0)
+                Text(label, Modifier.widthIn(max = 96.dp).fitWidth(minScale = 0.6f), maxLines = 1, style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold), color = if (enabled) c.onSignal else c.muted)
+                if (sub != null) Text(
+                    sub, Modifier.widthIn(max = 88.dp), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall, color = if (enabled) c.onSignal else c.muted,
+                )
             }
         }
     }
@@ -2552,7 +2556,7 @@ fun MainKey(text: String, onClick: () -> Unit, sub: String? = null, enabled: Boo
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
                 if (second != null) Text(
-                    second, style = MaterialTheme.typography.labelSmall, color = onKey.copy(alpha = 0.6f), maxLines = 1,
+                    second, style = MaterialTheme.typography.labelSmall, color = onKey.copy(alpha = 0.78f), maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
             }

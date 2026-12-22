@@ -77,7 +77,6 @@ fun EqTab(s: UiState, vm: TuneViewModel, go: (Tab) -> Unit, pick: Pickers) {
     val mine = s.editFilters != null
     val custom = mine || s.sliderLayer.isNotEmpty()
     var expanded by rememberSaveable { mutableIntStateOf(-1) }
-    var confirmSuggested by remember { mutableStateOf(false) }
     var saveDialog by remember { mutableStateOf(false) }
     val hasTest = s.testName.isNotBlank()
     val chain = s.exportChain
@@ -129,10 +128,14 @@ fun EqTab(s: UiState, vm: TuneViewModel, go: (Tab) -> Unit, pick: Pickers) {
             // the switch says on or off; no second "On" beside it (2.32)
             Column(Modifier.weight(1f)) {
                 Text("AutoTune EQ", style = MaterialTheme.typography.titleLarge)
+                val car by dev.autotune.audio.CarAudio.live.collectAsState()
+                if (s.systemEqOn) dev.autotune.androidAutoLine(car.connected, car.players, car.names)?.let { Muted(it) }
             }
             InfoButton(
                 "What the AutoTune EQ can and can't do",
                 "AutoTune equalises the audio this phone plays, which also feeds a car or home theatre over Bluetooth, aux or USB.\n\n" +
+                    "Android Auto: the EQ goes on each music app by itself, once the app announces its sound. If the EQ tab names no app, close and reopen the music app with the EQ on. " +
+                    "For apps that never announce it, allow AutoTune once from a computer: adb shell pm grant dev.autotune android.permission.DUMP\n\n" +
                     "Limits:\n• It can't control Samsung's own sound settings (Adapt Sound, Dolby Atmos, Equalizer). Switch those off or they stack with this.\n" +
                     "• Whether it reaches every app depends on the phone and Android version. If you hear no change, this phone blocks it.\n" +
                     "• It only affects what this phone plays, not another device.\n\n" +
@@ -216,7 +219,7 @@ fun EqTab(s: UiState, vm: TuneViewModel, go: (Tab) -> Unit, pick: Pickers) {
     val canVerify = hasTest && s.runs.isNotEmpty()
     if (isAdvanced() || canVerify) Group(
         "Actions", divider = false,
-        info = "Check the EQ reaches the speakers plays the test sweep twice through this phone: once with AutoTune EQ off, once with the EQ in use on, and compares the change with what the EQ should do. Android Auto (wireless or cable) and some car systems take the sound past the phone's own EQ. AutoTune EQ is left the way it was.\n\nExport EQ files saves the EQ for other equipment.",
+        info = "Check the EQ reaches the speakers plays the test sweep twice through this phone: once with AutoTune EQ off, once with the EQ in use on, and compares the change with what the EQ should do. Some car systems take the sound past the phone's own EQ. On Android Auto it checks AutoTune's own sound; the EQ tab names the music apps the EQ is on. AutoTune EQ is left the way it was.\n\nExport EQ files saves the EQ for other equipment.",
     ) {
         Actions {
             if (canVerify) {
@@ -263,16 +266,6 @@ fun EqTab(s: UiState, vm: TuneViewModel, go: (Tab) -> Unit, pick: Pickers) {
             text = { Text("Automatic switching that uses it is removed too.") },
             confirmButton = { DialogKey("Delete", { deleting = null; vm.deleteProfile(p.id) }, danger = true) },
             dismissButton = { DialogKey("Keep", { deleting = null }) },
-        )
-    }
-
-    if (confirmSuggested) {
-        AlertDialog(
-            onDismissRequest = { confirmSuggested = false },
-            title = { Text("Go back to the tuning EQ?") },
-            text = { Text("Your own bands are removed. The tuning EQ is calculated from the latest results. Save your bands as a saved EQ first if you want to keep them.") },
-            confirmButton = { DialogKey("Use tuning EQ", { confirmSuggested = false; expanded = -1; vm.editReset() }, danger = true) },
-            dismissButton = { DialogKey("Keep mine", { confirmSuggested = false }) },
         )
     }
 }

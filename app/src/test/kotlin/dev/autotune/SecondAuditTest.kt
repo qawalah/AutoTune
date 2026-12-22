@@ -193,12 +193,7 @@ class SecondAuditTest {
     }
 
     @Test
-    fun fromTuneTheRememberedDevicesHomeTheatreOpens() {
-        assertEquals("1", theatreFromTune(list, "LG TV", rememberedPc = false, pickedPc = false)?.id)
-        // PC speakers picked while a TV is remembered: a new one
-        assertNull(theatreFromTune(list, "LG TV", rememberedPc = false, pickedPc = true))
-        assertNull(theatreFromTune(list, null, false, false))
-        assertNull(theatreFromTune(list, "Other TV", false, false))
+    fun theEqKeyShowsOnceThereIsAnEq() {
         assertTrue(theatreShowsEq(hasEqRun = true, eqOn = false))
         assertTrue(theatreShowsEq(false, true))
         assertFalse(theatreShowsEq(false, false))

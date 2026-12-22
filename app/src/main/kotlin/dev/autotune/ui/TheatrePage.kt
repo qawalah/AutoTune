@@ -47,7 +47,6 @@ import dev.autotune.dsp.FreqGrid
 import dev.autotune.dsp.Target
 import dev.autotune.dsp.TheatreJudge
 import dev.autotune.dsp.TheatreReport
-import dev.autotune.theatre.CompanionLink
 import dev.autotune.theatre.TheatreUi
 import dev.autotune.theatre.TheatreViewModel
 import dev.autotune.theatre.RunKind
@@ -91,14 +90,18 @@ private const val ABOUT_EQ =
 
 /** Tune a home theatre (or a PC's speakers) with the TV or PC playing each speaker and the phone listening. A page over the current tab. */
 @Composable
-fun TheatrePage(pick: Pickers, openId: String? = null, opened: () -> Unit = {}, newName: String? = null, sharer: Sharer? = null, picked: dev.autotune.Equipment? = null) {
+fun TheatrePage(pick: Pickers, openId: String? = null, opened: () -> Unit = {}, newName: String? = null, sharer: Sharer? = null, picked: dev.autotune.Equipment? = null, openName: String? = null, connected: (pc: Boolean) -> Unit = {}) {
     val vm: TheatreViewModel = viewModel()
     val u by vm.ui.collectAsState()
+    LaunchedEffect(u.tv, u.kind) { if (u.tv != null) connected(u.kind == dev.autotune.link.Msg.KIND_PC) }
     LaunchedEffect(openId) { openId?.let { vm.selectTest(it); opened() } }
     // from Tune › Set up: a new home theatre once connected, never the last one measured (2.24)
     // 2.36: the remembered device's home theatre opens when there is one; a new one is made from the list's New
     LaunchedEffect(newName) { newName?.let { vm.fromTune(it, picked == dev.autotune.Equipment.PC); opened() } }
-    DisposableEffect(Unit) { vm.start(); onDispose { vm.pause() } }
+    // a row on Tests: that TV or PC (3.0)
+    LaunchedEffect(openName) { openName?.let { vm.openDevice(it); opened() } }
+    // only a page opened for nothing in particular connects to the last paired one (3.0)
+    DisposableEffect(Unit) { vm.start(auto = openId == null && newName == null && openName == null); onDispose { vm.pause() } }
     LaunchedEffect(u.needsMic) { if (u.needsMic) { vm.micGranted(true); pick.permission() } }
     // a test can run past the screen timeout: the screen stays on until it ends (2.31)
     KeepScreenOn(u.busy)
@@ -126,34 +129,34 @@ fun TheatrePage(pick: Pickers, openId: String? = null, opened: () -> Unit = {}, 
 
 @Composable
 private fun Connect(u: TheatreUi, vm: TheatreViewModel, picked: dev.autotune.Equipment? = null) {
-    var tvIdx by rememberSaveable { mutableIntStateOf(0) }
-    val tvName = u.found.getOrNull(tvIdx.coerceAtMost((u.found.size - 1).coerceAtLeast(0)))
-    var code by rememberSaveable(tvName) { mutableStateOf(tvName?.let { u.codes[it] }.orEmpty()) }
+    // what is looked for: the TV or PC of the home theatre opened, or the last one of the kind Set up picked (3.0)
+    val target = u.want?.let { w -> u.known.firstOrNull { it.isNamed(w) } }
+    val offered = dev.autotune.foundToOffer(u.found, u.known, u.wantPc)
+    var pick by rememberSaveable(u.want) { mutableStateOf<String?>(null) }
+    val chosen = dev.autotune.foundChoice(offered, target, pick)
+    val knownCode = u.known.firstOrNull { c -> chosen != null && c.isFoundAs(chosen) }?.code ?: target?.code.takeIf { chosen == null }
+    var code by rememberSaveable(chosen, knownCode) { mutableStateOf(knownCode.orEmpty()) }
     var address by rememberSaveable { mutableStateOf("") }
-    // Simple offers the address once nothing has been found for a few seconds (2.32: a dead end before). Counted by the
+    val found = if (target != null) offered.any { target.isFoundAs(it) } else offered.isNotEmpty()
+    // Simple offers the address once it has not been found for a few seconds (2.32: a dead end before). Counted by the
     // page's own clock, a second per tick (2.36: wall-clock time did not move with the walk harness's clock, so the
     // field never came there; on a phone the two run together)
     var lookingMs by androidx.compose.runtime.remember { mutableStateOf(0L) }
-    val none = u.found.isEmpty()
-    LaunchedEffect(none) {
+    LaunchedEffect(found) {
         lookingMs = 0L
-        while (none) { kotlinx.coroutines.delay(1000); lookingMs += 1000 }
+        while (!found) { kotlinx.coroutines.delay(1000); lookingMs += 1000 }
     }
-    val showAddress = dev.autotune.offersAddress(isAdvanced(), none, lookingMs)
-    // the remembered TV or PC is connected again by itself (2.25): say so while it is
-    val remembered = CompanionLink.rememberedName(androidx.compose.ui.platform.LocalContext.current)
+    val showAddress = dev.autotune.offersAddress(isAdvanced(), !found, lookingMs)
+    val device = dev.autotune.connectDevice(u.want, picked)
     val sub = when {
-        (u.connecting || u.reconnecting) && remembered != null -> "connecting to $remembered"
-        u.found.isEmpty() -> "looking on this wi-fi"
-        else -> "${u.found.size} found"
+        u.connecting || u.reconnecting -> "connecting"
+        !found -> "looking on this wi-fi"
+        else -> "${offered.size} found"
     }
-    // the device by its name once known, else what Set up picked; the kind remembered must match what was picked
-    val rememberedPc = CompanionLink.rememberedKind(androidx.compose.ui.platform.LocalContext.current) == dev.autotune.link.Msg.KIND_PC
-    val device = dev.autotune.connectDevice(remembered?.takeIf { picked == null || (picked == dev.autotune.Equipment.PC) == rememberedPc }, picked)
     RunSheet("Find $device", sub, trailing = { InfoButton("Find $device", ABOUT_TV + "\n\n" + GET_AUTOTUNE, small = true) }) {
         // three facts that tick themselves, in place of a bare "Nothing found yet" (2.36)
-        dev.autotune.connectSteps(device, !none, code.length).forEach { (text, done) -> StatusTick(done, text) }
-        if (!none) DropSelect(u.found, tvIdx.coerceAtMost(u.found.size - 1), { tvIdx = it }, label = "TV or PC", icon = Ic.HOME)
+        dev.autotune.connectSteps(device, found, code.length).forEach { (text, done) -> StatusTick(done, text) }
+        if (offered.isNotEmpty()) DropSelect(offered, offered.indexOf(chosen), { pick = offered[it] }, label = "TV or PC", icon = Ic.HOME)
         OutlinedTextField(
             value = code, onValueChange = { v -> code = v.filter { it.isDigit() }.take(4) },
             label = { Text("Code on its screen") }, singleLine = true,
@@ -171,12 +174,24 @@ private fun Connect(u: TheatreUi, vm: TheatreViewModel, picked: dev.autotune.Equ
     }
     u.error?.let { Alerts(listOf(it), title = "Connecting") }
     val byAddress = address.isNotBlank() && showAddress
-    PinAction(
-        if (u.connecting) "Connecting" else "Connect", icon = Ic.SEND,
-        enabled = !u.connecting && code.length == 4 && (byAddress || tvName != null),
-        onClick = { if (byAddress) vm.connectAddress(address, code) else vm.connect(tvIdx, code) },
-        sub = (tvName ?: device).lowercase(),
+    // connecting never holds the page: Cancel ends it (3.0)
+    if (u.connecting) PinAction("Cancel", vm::cancelConnect, icon = Ic.CLOSE, sub = "connecting to $device")
+    else PinAction(
+        "Connect", icon = Ic.SEND, enabled = code.length == 4 && (byAddress || chosen != null),
+        onClick = { if (byAddress) vm.connectAddress(address, code) else chosen?.let { vm.connect(it, code) } },
+        sub = if (byAddress) address else (chosen ?: device),
     )
+    if (target != null) {
+        var asking by rememberSaveable { mutableStateOf(false) }
+        Actions { TextAction("Forget ${target.name}", { asking = true }, icon = Ic.TRASH) }
+        if (asking) androidx.compose.material3.AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text("Forget ${target.name}?") },
+            text = { Text("Its code is asked for again. What you measured on it stays.") },
+            confirmButton = { DialogKey("Forget", { asking = false; vm.forget(target.name) }, danger = true) },
+            dismissButton = { DialogKey("Keep it", { asking = false }) },
+        )
+    }
 }
 
 @Composable

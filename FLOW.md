@@ -1,4 +1,4 @@
-# AutoTune flow maps (2.36.0)
+# AutoTune flow maps (3.0.0)
 
 How a tuning session flows and how you move around the app, drawn from the code. Update this file whenever a Tune step, a pinned action or a link between screens changes (see CLAUDE.md). Code names in brackets point at where each decision lives.
 
@@ -19,18 +19,18 @@ flowchart TD
   EQP -.->|"Simple: straight on"| S
   HTP -.->|"Back: the Set up screen it came from, answers kept"| CQ["screen: Play the test sound (a draft)<br/>route named for the equipment, output, Test sound<br/>target only in Advanced (Simple: Harman car / Home theatre)<br/>warns when the phone EQ may not reach it<br/>key off while it plays on the phone's own speaker<br/>open test and EQ untouched"]
   S -->|"Back"| H(["Tune screen: Continue still there"])
-  MEM["remembered per output: equipment, route<br/>and the last equipment, companion installed"] -.-> EQP
+  MEM["remembered per output: equipment, route<br/>; for every output: the last equipment,<br/>and a TV or PC that answered with AutoTune"] -.-> EQP
   CT(["Continue: Tune screen, results, Tests ⋮"]) --> RA{"Saved place still valid?<br/>(resumeAt)"}
   RA -->|"yes"| E
   RA -->|"no: by run count"| E
   S -->|"key: Measure the stock system (without mic access: Allow the mic and measure, measures once allowed)<br/>EQ off, new test (tuneSetup)"| M0[["Measuring screen<br/>checks, spots 1..n; the next spot starts after a 5 s countdown (Pause)"]]
-  M0 -->|"failed: Try again, Check the level<br/>(causes in order: output, beeps, cut off, clipping,<br/>background, then timing: Bluetooth only; sweepTiming)"| M0
-  M0 -->|"closed, stopped or failed: Close; Back asks first when a spot is measured<br/>(returnAfterMeasuring, measureBack)"| S
+  M0 -->|"failed: Try again (an EQ check: the check), Check the level<br/>(causes in order: output, beeps, cut off, clipping,<br/>background, then timing: Bluetooth only; sweepTiming)"| M0
+  M0 -->|"closed, stopped or failed: Close; Back asks first when a spot is measured<br/>(returnAfterMeasuring, measureBack); the test, tune and EQ from before are back (putBack)"| S
   M0 -->|"failed: Ask AI why"| AI[["AI review"]]
   M1 -->|"closed, stopped or failed: back where it started"| E
   M0 -->|"saved"| Q{"Stock reading suspicious?<br/>(analyzeStock)"}
   Q -->|"yes (far off, too weak, clipped, timing moved): Measure the stock again"| M0
-  Q -->|"no, or Use this reading anyway"| E["3 Refine<br/>stock summary, suggested EQ<br/>How do you want to apply it? the recommended way pinned with its fact,<br/>the others listed (equipment first on a known bypass output)<br/>Back: the Tune screen, test kept"]
+  Q -->|"no, or Use this reading anyway"| E["3 Refine (opens on the new suggestion, offerSuggestion)<br/>stock summary, suggested EQ<br/>How do you want to apply it? the recommended way pinned with its fact,<br/>the others listed (equipment first on a known bypass output)<br/>Back: the Tune screen, test kept"]
   E -->|"Use the phone's EQ and measure"| M1
   E -->|"Preview in the app and measure"| M1
   E -->|"Set it on the head unit / home theatre / PC / speaker; a PC saves the EQ files; It's set, measure"| M1[["4 Verify: measuring screen"]]
@@ -50,7 +50,7 @@ flowchart TD
   R -.->|"Back"| E
   KP --> D(["Tune screen shows the tuned reading, no Continue (kept after a restart)<br/>key: Use this EQ whenever the car connects<br/>(offerAutoSwitch), else no key"])
   R -.->|"Measure again, nothing changed"| M1
-  R -.->|"Discard this run"| E
+  R -.->|"Discard this run: another run left stays on Result,<br/>none left"| E
   R -.->|"Ask AI to review, Measure it"| E
 ```
 
@@ -67,7 +67,8 @@ Every measurement starts the moment its key is pressed. Stock and Verify are mea
 | AI review, Results page, Export, the TV or PC page | closes it (the page goes back to where it was opened) |
 | Set up | the previous question; on the first (or on the sound screen opened "as last time") the Tune screen |
 | Connect page | the Set up screen it came from, with its answers |
-| Refine | the Tune screen (the test is kept; Continue returns) |
+| Refine | the Tune screen (the test is kept; Continue returns; the measured or kept EQ is in use again) |
+| Refine, "Set it on the head unit" opened from the ways | the list of ways |
 | Result | Refine |
 | Tune screen, EQ, Live, Settings | Tests |
 | Tests | leaves the app |
@@ -101,7 +102,7 @@ flowchart LR
   RP -->|"unfinished: Continue tuning<br/>finished: Tune further"| TU
   RP -->|"finished: Open the EQ (main key)"| EQ
   RP -->|"AI review"| AI[["AI review sheet"]]
-  EQ -->|"Verify this EQ: measures at once"| TU
+  EQ -->|"Verify this EQ: measures at once; the EQ in use stays"| TU
   EQ -->|"Advanced: Check the EQ reaches the speakers (measures at once)"| MV[["Measuring screen"]]
   EQ -->|"Advanced: Export EQ files"| X["Export page<br/>over the current tab"]
   ST -->|"Export EQ files"| X
@@ -109,22 +110,23 @@ flowchart LR
   TU -->|"Ask AI"| AI
   AI -->|"Measure it"| TU
   L -->|"Advanced: Open EQ"| EQ
-  TU -->|"Set up: Home theatre or PC speakers,<br/>AutoTune installed: Connect (the remembered device's<br/>home theatre opens; New makes another)"| HT["Home theatre page<br/>over the current tab"]
+  TU -->|"Set up: Home theatre or PC speakers,<br/>AutoTune installed: Connect (looks for the device asked for;<br/>its home theatre opens; New makes another)"| HT["Home theatre page<br/>over the current tab"]
   HT -->|"Set the levels: pink noise per speaker,<br/>live meter, next after 3 s level"| TV(("AutoTune on the TV"))
   HT -->|"Test the distances: one sweep per speaker"| TV
   HT -->|"Test the EQ: every speaker together, 1-5 seats,<br/>then Use the EQ (one for every speaker)"| TV
-  T -->|"a home theatre; Connect to AutoTune on a TV or PC,<br/>or after the first connection the remembered device's row"| HT
+  T -->|"a home theatre; Connect to AutoTune on a TV or PC,<br/>or one row per paired TV or PC, each opening that one"| HT
   TV -.->|"TV or PC from 2.14: speaker by speaker"| HT
   HT -->|"Test every speaker: the PC plays left and right;<br/>Use the EQ on the PC: Equalizer APO"| PC(("AutoTune on Windows"))
   ST -->|"Advanced: Use this device as the TV"| TVS["TV screen on this phone or tablet<br/>(TvActivity; Back returns;<br/>Pretend: off, 2.1, 3.1, 5.1, 7.1)"]
   HT -.->|"from another phone"| TVS
   W["Widgets, notification actions,<br/>Quick Settings tile"] -->|"EqActionReceiver"| BG(("background:<br/>app stays closed"))
-  CW["TV or PC widget: EQ, Flavour"] -->|"CompanionActions: connect to the remembered one, send"| TV
+  CW["TV or PC widget: EQ, Flavour"] -->|"CompanionActions: connect to the one it names, send"| TV
   CW -->|"its name"| HT
   SH["Shortcuts, routines,<br/>autotune://profile/name"] -->|"ApplyProfileActivity"| BG
   BT["Bluetooth device connects"] -->|"rules.txt"| BG
   FS(["First start"]) -->|"once (tutorialSeen)"| TUT["Tutorial over every screen<br/>7 cards: Skip, Next, Get started"]
   TUT -->|"Skip, Get started, Back on the first card"| TU
+  TU -->|"Tuned card: See the results"| RP
   ST -->|"About: Replay the tutorial"| TUT
 ```
 

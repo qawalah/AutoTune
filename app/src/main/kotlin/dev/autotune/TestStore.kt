@@ -66,6 +66,8 @@ data class SavedTest(
     val device: String = "",
     /** What was tuned ([Equipment] by name, 2.20+); empty in older tests, which take it from the target ([equipmentOf]). */
     val equipment: String = "",
+    /** Mic spots per reading (3.0+); 0 in older tests, which take the equipment's usual number ([spotsFor]). */
+    val spots: Int = 0,
 )
 
 /** One text file per test in filesDir/tests, so tests can never overwrite or leak into each other. */
@@ -117,6 +119,7 @@ object TestStore {
         if (t.boostFloorHz > 0.0) appendLine("boostfloor=${t.boostFloorHz}")
         if (t.device.isNotBlank()) appendLine("device=${t.device.replace('\n', ' ')}")
         if (t.equipment.isNotBlank()) appendLine("equip=${t.equipment}")
+        if (t.spots > 0) appendLine("spots=${t.spots}")
         t.runs.forEachIndexed { i, r ->
             appendLine("run.$i.when=${r.whenMillis}")
             appendLine("run.$i.label=${r.label.replace('\n', ' ')}")
@@ -185,6 +188,7 @@ object TestStore {
             boostFloorHz = one("boostfloor")?.toDoubleOrNull() ?: 0.0,
             device = one("device").orEmpty(),
             equipment = one("equip").orEmpty(),
+            spots = one("spots")?.toIntOrNull() ?: 0,
         )
     }
 

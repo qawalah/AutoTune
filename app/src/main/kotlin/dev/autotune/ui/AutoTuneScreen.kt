@@ -196,7 +196,23 @@ fun AutoTuneScreen(vm: TuneViewModel, sharer: Sharer) {
     // Leaving a tab or a page stops any sound it started and drops its messages.
     LaunchedEffect(tabIdx, page) { vm.onTabChanged() }
 
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { vm.setPermission(it) }
+    val micCtx = androidx.compose.ui.platform.LocalContext.current
+    var micBlocked by androidx.compose.runtime.remember { mutableStateOf(false) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        vm.setPermission(ok)
+        // refused for good: Android no longer asks, so the key says where to allow it instead of doing nothing (3.0)
+        micBlocked = !ok && (micCtx as? android.app.Activity)?.let { a -> androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(a, Manifest.permission.RECORD_AUDIO) } == false
+    }
+    if (micBlocked) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { micBlocked = false },
+        title = { androidx.compose.material3.Text("Microphone blocked") },
+        text = { androidx.compose.material3.Text("AutoTune measures with the microphone. Allow it under Permissions in the app's settings.") },
+        confirmButton = { DialogKey("Open settings", {
+            micBlocked = false
+            runCatching { micCtx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", micCtx.packageName, null))) }
+        }) },
+        dismissButton = { DialogKey("Not now", { micBlocked = false }) },
+    )
     val calPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importCalibration) }
     val curvePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let(vm::importTargetCurve) }
     val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -212,6 +228,8 @@ fun AutoTuneScreen(vm: TuneViewModel, sharer: Sharer) {
     )
     // the home theatre the Tests tab asked the Home theatre page to open
     var theatreOpen by rememberSaveable { mutableStateOf<String?>(null) }
+    // the TV or PC whose row was tapped on Tests (3.0)
+    var theatreName by rememberSaveable { mutableStateOf<String?>(null) }
     // a new home theatre to start once connected, named on Tune's Set up ("" = after the TV or PC) (2.24)
     var theatreNew by rememberSaveable { mutableStateOf<String?>(null) }
     // what Set up was connecting (a home theatre or PC speakers), for the Connect page's title (2.32)
@@ -394,14 +412,14 @@ fun AutoTuneScreen(vm: TuneViewModel, sharer: Sharer) {
                                     Page.RESULTS -> ResultsPage(s, vm, back, go)
                                     Page.LIVE -> LiveTab(s, live, level, vm, pick, go)
                                     Page.EXPORT -> ExportTab(s, vm, go)
-                                    Page.THEATRE -> TheatrePage(pick, theatreOpen, opened = { theatreOpen = null; theatreNew = null }, newName = theatreNew, sharer = sharer, picked = dev.autotune.Equipment.orNull(theatreKind))
+                                    Page.THEATRE -> TheatrePage(pick, theatreOpen, opened = { theatreOpen = null; theatreNew = null; theatreName = null }, openName = theatreName, newName = theatreNew, sharer = sharer, picked = dev.autotune.Equipment.orNull(theatreKind), connected = vm::companionSeen)
                                 }
                             }
                         } else when (d.tab) {
                             Tab.TESTS -> TestsTab(
                                 s, vm, { id -> vm.openTest(id); vm.selectBestRun(); openResults() }, continueTest = { id -> vm.openTest(id); vm.tuneContinue(); go(Tab.MEASURE) },
                                 openTheatre = { id -> theatreOpen = id; theatreKind = null; go(Tab.THEATRE) },
-                                openCompanion = { theatreKind = null; go(Tab.THEATRE) },
+                                openCompanion = { n -> theatreName = n; theatreKind = null; go(Tab.THEATRE) },
                             )
                             Tab.MEASURE -> TuneTab(s, vm, sharer, go, openResults, pick, openCompanion = { n, e -> theatreNew = n; theatreKind = e.name; go(Tab.THEATRE) })
                             Tab.EQ -> EqTab(s, vm, go, pick)
@@ -431,7 +449,7 @@ fun AutoTuneScreen(vm: TuneViewModel, sharer: Sharer) {
             val sideways = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
             if (sideways && tab == Tab.LIVE && page == null && overlay == OVERLAY_NONE && s.measureView == null && !ai.open) {
                 androidx.compose.material3.Surface(Modifier.fillMaxSize(), color = At.c.bg, contentColor = At.c.text) {
-                    Box(Modifier.statusBarsPadding()) { LiveFull(vm, pick = pick) }
+                    Box(Modifier.statusBarsPadding().navigationBarsPadding()) { LiveFull(vm, pick = pick) }
                 }
             }
 
